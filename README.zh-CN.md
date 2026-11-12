@@ -61,7 +61,7 @@ python -m qbox.install
 
 ```bash
 python -m pip wheel --no-deps . -w dist/lightweight
-python tools/build-lightweight-installer.py --wheel dist/lightweight/qbox-0.1.0-py3-none-any.whl --output dist/lightweight
+python tools/build-lightweight-installer.py --wheel dist/lightweight/qbox-0.1.1-py3-none-any.whl --output dist/lightweight
 ```
 
 构建器从 wheel 元数据读取版本，输出确定性归档及 `.sha256`；同名已有产物内容不同时拒绝覆盖。
@@ -243,7 +243,7 @@ QBOX_PYTHON=/path/to/python3 bash tests/run.sh
 测试通过固定样例验证输出、菜单、任务分发、失败传播、清理和 Python 模块行为，
 不运行生产 QE 计算。
 构建 wheel 后，可在具备分析依赖的环境中执行
-`python tools/verify-wheel.py dist/qbox-0.1.0-py3-none-any.whl`，验证独立临时目录安装。
+`python tools/verify-wheel.py dist/qbox-0.1.1-py3-none-any.whl`，验证独立临时目录安装。
 
 ## 引用
 

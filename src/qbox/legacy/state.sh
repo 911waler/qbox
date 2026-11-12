@@ -12,8 +12,8 @@ function qe_read_choice_with_timeout (){
 			if [ "$read_status" -le 128 ]; then
 				return "$read_status"
 			fi
-			echo
-			echo " ${timeout} 秒内未检测到输入，使用默认选择 ${default_value}。"
+			echo >&2
+			echo " ${timeout} 秒内未检测到输入，使用默认选择 ${default_value}。" >&2
 			input_value="$default_value"
 		fi
 	else
@@ -62,13 +62,14 @@ function qe_cleanup_register (){
 
 function qe_cleanup_unregister (){
     local target="$1" path kept=()
-    for path in "${QE_CLEANUP_PATHS[@]}"; do [ "$path" = "$target" ] || kept+=("$path"); done
-    QE_CLEANUP_PATHS=("${kept[@]}")
+    # Bash 4.2 treats an empty array as unset under nounset.
+    for path in ${QE_CLEANUP_PATHS[@]+"${QE_CLEANUP_PATHS[@]}"}; do [ "$path" = "$target" ] || kept+=("$path"); done
+    QE_CLEANUP_PATHS=(${kept[@]+"${kept[@]}"})
 }
 
 function qe_cleanup_all (){
     local path
-    for path in "${QE_CLEANUP_PATHS[@]}"; do
+    for path in ${QE_CLEANUP_PATHS[@]+"${QE_CLEANUP_PATHS[@]}"}; do
         qe_cleanup_path_is_managed "$path" && rm -rf -- "$path"
     done
     QE_CLEANUP_PATHS=()
@@ -87,7 +88,7 @@ function qe_structure_context_reset (){
 function qe_release_structure_context (){
     local structure_dir="${QE_STRUCT_DIR-}" path registered=0 status=0
     if [ -n "$structure_dir" ]; then
-        for path in "${QE_CLEANUP_PATHS[@]}"; do
+        for path in ${QE_CLEANUP_PATHS[@]+"${QE_CLEANUP_PATHS[@]}"}; do
             if [ "$path" = "$structure_dir" ]; then
                 registered=1
                 break

@@ -267,20 +267,14 @@ def _artifacts(directory, data, stage):
             _xml(force)
         paths.append(force)
     elif stage == 'matdyn':
-        from qbox.postprocess.phonon_plot import read_frequencies, prepare_segments
+        from qbox.postprocess.phonon_plot import prepare_segments
+        from qbox.io.matdyn import read_frequencies, read_gnuplot
         frequency = _regular(_inside(directory, descriptor['freq']))
         gp = _regular(_inside(directory, descriptor['gp']))
         points, modes = read_frequencies(frequency.read_text())
         metadata = json.loads(_inside(directory, data['paths']['plot']['metadata']).read_text())
         prepare_segments(points, modes, metadata)
-        rows = [line.split() for line in gp.read_text().splitlines() if line.strip() and not line.lstrip().startswith('#')]
-        if len(rows) != len(points) or any(len(row) != modes.shape[1] + 1 for row in rows):
-            raise ValueError('MATDYN freq.gp 点数或频率分支数不匹配')
-        try:
-            if not all(math.isfinite(float(value.replace('D', 'e').replace('d', 'e'))) for row in rows for value in row):
-                raise ValueError
-        except ValueError:
-            raise ValueError('MATDYN freq.gp 含非法数值') from None
+        read_gnuplot(gp.read_text(), expected_points=len(points), expected_branches=modes.shape[1])
         paths.extend((frequency, gp))
     elif stage == 'plot':
         png = _regular(_inside(directory, descriptor['png']))

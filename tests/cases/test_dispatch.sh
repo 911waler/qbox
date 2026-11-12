@@ -34,7 +34,7 @@ DISPATCH_TABLE='0 pwin
 29 analyze_qe_dopant_pdos
 30 scf2nscf
 31 qbox_constraints_menu
-32 conver
+32 qbox_convergence_menu
 33 qe_action_ecut_scan
 34 qe_action_kpoint_scan
 35 cluster_velocities

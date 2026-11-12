@@ -144,7 +144,7 @@ qbox --list
 独立 wheel / sdist 继续提供。在已有 Python 3.10+ 环境中，安装实际下载的本地 wheel：
 
 ```bash
-python -m pip install './qbox-0.1.0-py3-none-any.whl[analysis,structure]'
+python -m pip install './qbox-0.1.1-py3-none-any.whl[analysis,structure]'
 python -m qbox.install --bin-dir "$HOME/.local/bin"
 ```
 
@@ -188,7 +188,7 @@ test -x "$QBOX_MULTIWFN_HOME/Multiwfn"
 python -m pip install build
 python -m build --outdir dist/lightweight
 python tools/build-lightweight-installer.py \
-  --wheel dist/lightweight/qbox-0.1.0-py3-none-any.whl \
+  --wheel dist/lightweight/qbox-0.1.1-py3-none-any.whl \
   --output dist/lightweight
 ```
 

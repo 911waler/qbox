@@ -50,7 +50,7 @@ TASKS = (
     TaskSpec(29, "dopant-pdos", "分析 QE 掺杂原子及近邻 PDOS", "后处理功能", "analyze_qe_dopant_pdos"),
     TaskSpec(30, "scf-to-nscf", "将 scf 输入文件转换为 nscf 输入文件", "其他功能", "scf2nscf"),
     TaskSpec(31, "constraints", "固定 slab 模型中的原子", "其他功能", "qbox_constraints_menu"),
-    TaskSpec(32, "convergence", "监控 SCF/relax/vc-relax 能量收敛", "其他功能", "conver"),
+    TaskSpec(32, "convergence", "监控 SCF/relax/vc-relax 能量收敛", "其他功能", "qbox_convergence_menu"),
     TaskSpec(33, "ecut-scan", "ecutwfc 和 ecutrho 收敛性测试", "其他功能", "qe_action_ecut_scan"),
     TaskSpec(34, "kpoint-scan", "K 点网格收敛性测试", "其他功能", "qe_action_kpoint_scan"),
     TaskSpec(35, "cluster-velocities", "为团簇/分子生成指定动能的 ATOMIC_VELOCITIES", "其他功能", "cluster_velocities"),

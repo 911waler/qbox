@@ -50,7 +50,7 @@ if ! read -r md_arg; then
     qe_release_structure_context_with_status 1
     return $?
 fi
-while ! echo "${md_choice[@]}" | grep -wq "$md_arg"
+while [[ ! "$md_arg" =~ ^[0-9]+$ ]] || [[ " ${md_choice[*]} " != *" $md_arg "* ]]
 do
     echo "请输入有效的功能编号..."
     if ! read -r md_arg; then
@@ -96,7 +96,7 @@ while [[ "$md_arg" != "7" ]]; do
             select ipseudolib in "${pseudolib_array[@]}"; do
                 case $ipseudolib in
                     "SSSP"|"PD04"|"SG15") pseudolib="$ipseudolib"; qe_md_menu; break ;;
-                    "*") ;;
+                    *) echo "请输入有效的功能编号..." >&2 ;;
                 esac
             done
             ;;
@@ -123,7 +123,7 @@ while [[ "$md_arg" != "7" ]]; do
                 case $ifixbottom in
                     "YES") md_fix_bottom='YES'; qe_md_menu; break ;;
                     "NO") md_fix_bottom='NO'; qe_md_menu; break ;;
-                    "*") ;;
+                    *) echo "请输入有效的功能编号..." >&2 ;;
                 esac
             done
             ;;
@@ -150,7 +150,7 @@ while [[ "$md_arg" != "7" ]]; do
                 case $iusevel in
                     "YES") md_use_atomic_velocities='YES'; qe_md_menu; break ;;
                     "NO") md_use_atomic_velocities='NO'; qe_md_menu; break ;;
-                    "*") ;;
+                    *) echo "请输入有效的功能编号..." >&2 ;;
                 esac
             done
             ;;
@@ -160,7 +160,7 @@ while [[ "$md_arg" != "7" ]]; do
         qe_release_structure_context_with_status 1
         return $?
     fi
-    while ! echo "${md_choice[@]}" | grep -wq "$md_arg"
+    while [[ ! "$md_arg" =~ ^[0-9]+$ ]] || [[ " ${md_choice[*]} " != *" $md_arg "* ]]
     do
         echo "请输入有效的功能编号..."
         if ! read -r md_arg; then

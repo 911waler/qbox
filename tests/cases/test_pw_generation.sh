@@ -153,23 +153,52 @@ test_pw_writer_interfaces_are_top_level() {
     done
 }
 
-test_magnetic_comparison_and_lsda_behavior_are_source_locked() {
-    local body
-    body="$(declare -f qe_write_pw_system)"
-    assert_contains "$body" '[[ "${magarr[$i]}" > "0" ]]' \
-        'PW system writer changed its magnetic comparison' || return 1
-    assert_not_contains "$body" 'local lsda' \
-        'PW system writer introduced a local lsda declaration' || return 1
-    assert_not_contains "$body" 'lsda=""' \
-        'PW system writer initializes lsda with an empty value' || return 1
-    assert_not_contains "$body" "lsda=''" \
-        'PW system writer initializes lsda with an empty value' || return 1
-    assert_contains "$body" 'lsda=on' \
-        'PW system writer no longer enables spin polarization' || return 1
-    assert_contains "$body" 'if [ "$lsda" == "on" ]; then' \
-        'PW system writer no longer checks lsda state' || return 1
-    assert_contains "$body" 'starting_magnetization(%s)' \
-        'PW system writer no longer emits per-type magnetization'
+test_magnetization_is_numeric_and_does_not_leak() {
+    local sandbox locale left right spin body
+    sandbox="$(new_sandbox)" || return 1
+    prepare_pw_generation_state "$sandbox" || return 1
+    qe_task_profile energy || return 1
+    pwin_ecutwfc=35 pwin_ecutrho=400
+    lsda=''
+    for locale in C C.utf8 zh_CN.utf8; do
+        locale -a | grep -Fxq "$locale" || continue
+        while IFS='|' read -r left right spin; do
+            magarr[1]="$left" magarr[2]="$right"
+            : > "$sandbox/system.in"
+            LC_ALL="$locale" qe_write_pw_system "$sandbox/system.in" || return 1
+            body="$(cat "$sandbox/system.in")"
+            if [ "$spin" = 2 ]; then
+                assert_contains "$body" 'nspin           = 2' "missing spin for $left/$right under $locale" || return 1
+                assert_contains "$body" "starting_magnetization(1) = $left" || return 1
+                assert_contains "$body" "starting_magnetization(2) = $right" || return 1
+            else
+                assert_not_contains "$body" 'nspin' "stale spin for signed zero under $locale" || return 1
+                assert_not_contains "$body" 'starting_magnetization' || return 1
+            fi
+        done <<'MAGNETIZATIONS'
+-0.5|0|2
++0.5|0|2
+-0.5|+0.5|2
+-0|+0.0|1
+0|0|1
+MAGNETIZATIONS
+    done
+}
+
+test_unknown_functional_preserves_output() {
+    local sandbox
+    sandbox="$(new_sandbox)" || return 1
+    (
+        cd "$sandbox" || exit 1
+        prepare_pw_generation_state "$sandbox" || exit 1
+        rtask=energy func=PBEsol
+        printf 'valid old input\n' > water.scf.in
+        cp water.scf.in expected
+        if qe_generate_pw_input >generation.log 2>&1; then
+            fail 'unsupported functional was accepted'; exit 1
+        fi
+        assert_file_equals expected water.scf.in
+    )
 }
 
 test_element_range_and_ambient_atmindex_are_source_locked() {
@@ -258,8 +287,9 @@ test_pw_generation_without_symlink_support() {
 run_test 'SCF generation works without symbolic-link support' test_pw_generation_without_symlink_support
 run_test 'task profile sets every field' test_task_profile_sets_every_field
 run_test 'task profile clears stale fields and rejects unknown' test_task_profile_clears_stale_fields_and_rejects_unknown
+run_test 'unsupported functional preserves old input' test_unknown_functional_preserves_output
 run_test 'PW writer interfaces are top-level' test_pw_writer_interfaces_are_top_level
-run_test 'magnetic comparison and lsda behavior stay source-locked' test_magnetic_comparison_and_lsda_behavior_are_source_locked
+run_test 'magnetization is numeric and does not leak between generations' test_magnetization_is_numeric_and_does_not_leak
 run_test 'element range and ambient atmindex stay source-locked' test_element_range_and_ambient_atmindex_are_source_locked
 run_test 'PW writers do not reinterpret rtask' test_writer_bodies_do_not_reinterpret_rtask
 run_test 'PW generation matches expected goldens' test_pw_generation_goldens

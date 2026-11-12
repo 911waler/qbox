@@ -1233,13 +1233,13 @@ function structure_format_convert (){
 	if [ -z "$infile" ] || { [ -z "${QBOX_TASK_ID:-}" ] && { [ "$infile" == "37" ] || [ "$infile" == "38" ]; }; }; then
 		echo
 		echo " 请输入需要转换的 .${in_ext} 文件。"
-		read infile
+		read -r infile || return 1
 	fi
 
 	while [ -z "$infile" ]; do
 		echo
 		echo " 请输入需要转换的 .${in_ext} 文件。"
-		read infile
+		read -r infile || return 1
 	done
 
 	if [ ! -f "$infile" ]; then

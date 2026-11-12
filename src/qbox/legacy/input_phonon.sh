@@ -2,7 +2,6 @@
 # Internal compatibility module; source via legacy/load.sh.
 
 function nebin (){
-	local neb_output
  
 #run tips
 #read the input files.
@@ -43,88 +42,17 @@ if [ ! -f "$fname1" ] || [ ! -f "$fname2" ] || [ ! -f "$fname3" ]; then
 	echo " 错误：NEB 输入模板、初态输出或末态输出文件不存在。"
 	return 1
 fi
-	qe_validate_calc_prefix "$prefix" || return 1
-	neb_output="${prefix}.neb.in.tmp.$$"
- 
-#delete atomic_positions section
-natm=`awk -F= 'tolower($1) ~ /^[[:space:]]*nat[[:space:]]*$/ {gsub(/[ ,]/, "", $2); print $2; exit}' "$fname1"`
-begdel=`grep -n 'ATOMIC_POSITIONS' "$fname1" | tail -1 | awk -F : '{print $1}'`
-if ! echo "$natm" | grep -Eq '^[1-9][0-9]*$' || [ -z "$begdel" ]; then
-	echo " 错误：无法从 '$fname1' 读取 nat 或 ATOMIC_POSITIONS。"
-	return 1
-fi
-enddel=$((${begdel}+${natm}))
-cp -- "$fname1" "${prefix}.neb.tmp" || return 1
-sed -i "${begdel},${enddel}d" "${prefix}.neb.tmp" || { rm -f -- "${prefix}.neb.tmp"; return 1; }
-awk '
-	BEGIN{skip_ionic=0}
-	/^[[:space:]]*&(IONS|CELL)([[:space:]]|$)/ {skip_ionic=1; next}
-	skip_ionic && /^[[:space:]]*\// {skip_ionic=0; next}
-	skip_ionic {next}
-	tolower($0) ~ /^[[:space:]]*calculation[[:space:]]*=/ {
-		print "   calculation     = '\''scf'\''"
-		next
-	}
-	tolower($0) ~ /^[[:space:]]*(nstep|etot_conv_thr|forc_conv_thr)[[:space:]]*=/ {next}
-	{print}
-' "${prefix}.neb.tmp" > "${prefix}.neb.tmp.clean" && mv "${prefix}.neb.tmp.clean" "${prefix}.neb.tmp"
- 
-#get initial and finial atomic positions 
-begatmpos1=`grep -n 'ATOMIC_POSITIONS' ${fname2} |tail -1|awk -F : '{print $1 + 1}'`
-endatmpos1=`grep -n 'End final coordinates' ${fname2} |tail -1|awk -F : '{print $1 - 1}'`
-begatmpos2=`grep -n 'ATOMIC_POSITIONS' ${fname3} |tail -1|awk -F : '{print $1 + 1}'`
-endatmpos2=`grep -n 'End final coordinates' ${fname3} |tail -1|awk -F : '{print $1 - 1}'`
-if [ -z "$begatmpos1" ] || [ -z "$endatmpos1" ] || [ -z "$begatmpos2" ] || [ -z "$endatmpos2" ] || \
-	[ "$endatmpos1" -lt "$begatmpos1" ] || [ "$endatmpos2" -lt "$begatmpos2" ]; then
-	rm -f "${prefix}.neb.tmp"
-	echo " 错误：初态或末态输出中未找到完整的最终原子坐标。"
-	return 1
-fi
- 
-#generate neb input file
-: > "$neb_output" || return 1
-echo 'BEGIN' >> "$neb_output"
-echo 'BEGIN_PATH_INPUT' >> "$neb_output"
-echo '&PATH' >> "$neb_output"
-echo "   string_method   = 'neb'" >> "$neb_output"
-echo "   restart_mode    = 'from_scratch'" >> "$neb_output"
-echo "   num_of_images   = 5" >> "$neb_output"
-echo "   nstep_path     = 100" >> "$neb_output"
-echo "   opt_scheme      = 'broyden'" >> "$neb_output"
-echo "   CI_scheme       = 'auto'" >> "$neb_output"
-echo "   path_thr        = 0.05" >> "$neb_output"
-echo "   k_max           = 0.3" >> "$neb_output"
-echo "   k_min           = 0.2" >> "$neb_output"
-echo ' /' >> "$neb_output"
-echo "END_PATH_INPUT" >> "$neb_output"
-echo "BEGIN_ENGINE_INPUT" >> "$neb_output"
-cat -- "${prefix}.neb.tmp" >> "$neb_output"
-echo 'BEGIN_POSITIONS' >> "$neb_output"
-echo 'FIRST_IMAGE' >> "$neb_output"
-echo 'ATOMIC_POSITIONS angstrom' >> "$neb_output"
-for i in $(seq ${begatmpos1} ${endatmpos1})
-do
-	sed -n "${i}p" "$fname2" | awk '{printf "%2s  %.9f  %.9f  %.9f\n",$1,$2,$3,$4}' >> "$neb_output"
-done
-echo 'LAST_IMAGE' >> "$neb_output"
-echo 'ATOMIC_POSITIONS angstrom' >> "$neb_output"
-for j in $(seq ${begatmpos2} ${endatmpos2})
-do
-	sed -n "${j}p" "$fname3" | awk '{printf "%2s  %.9f  %.9f  %.9f\n",$1,$2,$3,$4}' >> "$neb_output"
-done
-echo 'END_POSITIONS' >> "$neb_output"
-echo 'END_ENGINE_INPUT' >> "$neb_output"
-echo 'END' >> "$neb_output"
-if [ ! -s "$neb_output" ] || ! mv -f -- "$neb_output" "${prefix}.neb.in"; then
-	rm -f -- "$neb_output" "${prefix}.neb.tmp"
-	echo ' 错误：NEB 输入文件生成失败，未替换原文件。' >&2
-	return 1
-fi
-rm -f -- "${prefix}.neb.tmp"
-echo " 已生成 NEB 输入文件：${prefix}.neb.in"
-return 0
+    qe_validate_calc_prefix "$prefix" || return 1
+    qe_atomic_rewrite "${prefix}.neb.in" qe_render_neb_input "$fname1" "$fname2" "$fname3" || return $?
+    echo " 已生成 NEB 输入文件：${prefix}.neb.in"
 }
- 
+
+function qe_render_neb_input (){
+    local target="$1"
+    shift
+    qbox_python -m qbox.io.neb_inputs "$@"
+}
+
 #--------------------------------- ph.x module----------------------------------------
 #define ph.x menu
 function qe_phonon_menu (){

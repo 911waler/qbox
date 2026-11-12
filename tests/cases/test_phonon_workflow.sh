@@ -69,7 +69,12 @@ case "$program" in
     q2r.x) stage=q2r ;;
     matdyn.x) stage=matdyn ;;
 esac
-[ "$stage" != "${QBOX_PHONON_FAIL_STAGE:-}" ] || exit 23
+if [ "$stage" = "${QBOX_PHONON_FAIL_STAGE:-}" ]; then
+    if [ "${QBOX_PHONON_C3V:-0}" = 1 ]; then
+        printf 'Error in routine divide_class (1):\nWrong classes for C_3v\n'
+    fi
+    exit 23
+fi
 [ "$1" = -in ] && [ -s "$2" ] || exit 92
 printf 'JOB DONE.\n'
 EOF_COMMAND
@@ -171,6 +176,22 @@ test_phonon_finish_failure_is_not_marked_success() {
     [ "$?" -ne 0 ] || return 1
     assert_not_contains "$(cat "$QBOX_PHONON_COMMANDS")" 'q2r.x' || return 1
     [ ! -f "$project/PHONON/.done.ph" ]
+}
+
+test_phonon_c3v_failure_explains_backend_and_preserves_symmetry_inputs() {
+    local sandbox project
+    phonon_test_setup || return 1
+    phonon_test_backend prepare --directory "$project/PHONON" || return 1
+    cp "$project/PHONON/sample.ph.in" "$sandbox/ph.before"
+    export QBOX_PHONON_FAIL_STAGE=ph QBOX_PHONON_C3V=1
+    phonon_test_run >"$sandbox/output" 2>&1 <<< $'1\n2\n3'
+    [ "$?" -ne 0 ] || { fail 'C3v failure returned success'; return 1; }
+    assert_contains "$(cat "$sandbox/output")" 'C3v' 'missing actionable C3v diagnosis' || return 1
+    assert_contains "$(cat "$sandbox/output")" "$project/PHONON/ph.out" 'missing failing log path' || return 1
+    assert_contains "$(cat "$sandbox/output")" '对称性' || return 1
+    assert_eq 1 "$(grep -c '^ph.x' "$QBOX_PHONON_COMMANDS")" 'ph.x unexpectedly retried' || return 1
+    assert_not_contains "$(cat "$QBOX_PHONON_COMMANDS")" 'q2r.x' || return 1
+    assert_file_equals "$sandbox/ph.before" "$project/PHONON/sample.ph.in" 'C3v handling changed scientific settings'
 }
 
 test_phonon_resume_runs_only_failed_and_later_stages() {
@@ -401,6 +422,7 @@ EOF_MPI
 run_test 'phonon workflow preserves cwd paths and serial postprocessing' test_phonon_success_uses_isolated_directory_and_serial_postprocessors
 run_test 'phonon stage failures stop every downstream command' test_phonon_stage_failure_stops_every_downstream_command
 run_test 'phonon result validation failure stops downstream commands' test_phonon_finish_failure_is_not_marked_success
+run_test 'C3v backend failure reports log and preserves scientific settings' test_phonon_c3v_failure_explains_backend_and_preserves_symmetry_inputs
 run_test 'phonon resumes only failed and later stages' test_phonon_resume_runs_only_failed_and_later_stages
 run_test 'completed phonon run skips runtime setup and commands' test_phonon_completed_run_skips_environment_and_all_commands
 run_test 'phonon recalculation invalidates completed downstream stages' test_phonon_recalculate_invalidates_completed_downstream

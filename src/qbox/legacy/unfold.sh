@@ -166,8 +166,8 @@ function qe_generate_unfold_inputs (){
 			while true; do
 				echo ' 请确认自动识别结果：'
 				if ! read -r confirm_choice; then
-					confirm_choice=1
 					echo ' 未收到明确确认，不采用自动识别结果。'
+					return 1
 				fi
 				case "$confirm_choice" in
 					0)
@@ -211,14 +211,14 @@ function qe_generate_unfold_inputs (){
 		echo " 5) 原胞高对称路径 K 点间距：${k_spacing} 1/Angstrom"
 		echo ' 6) 取消'
 		echo '======================================================================'
-		QBOX_INPUT_MENU_TIMEOUT="$input_timeout" qe_read_choice_with_timeout choice 0
+		QBOX_INPUT_MENU_TIMEOUT="$input_timeout" qe_read_choice_with_timeout choice 0 || return 1
 		case "$choice" in
 			0) break ;;
-			1) echo ' 请输入母相原胞 CIF/VASP：'; read -r value; [ -n "$value" ] && primitive_cif="$value" ;;
-			2) echo ' 请输入 pure 超胞 CIF/VASP：'; read -r value; [ -n "$value" ] && pristine_supercell_cif="$value" ;;
-			3) echo ' 请输入掺杂/缺陷超胞 CIF/VASP：'; read -r value; [ -n "$value" ] && defect_supercell_cif="$value" ;;
-			4) echo ' 请输入计算前缀：'; if read -r value && [ -n "$value" ] && qe_validate_calc_prefix "$value"; then calc_prefix="$value"; fi ;;
-			5) echo ' 请输入目标 K 点间距，单位 1/Angstrom：'; read -r value; echo "$value" | awk 'NF==1&&$1~/^[0-9]+([.][0-9]+)?$/&&$1>0{exit 0}{exit 1}' && k_spacing="$value" ;;
+			1) echo ' 请输入母相原胞 CIF/VASP：'; read -r value || return 1; [ -n "$value" ] && primitive_cif="$value" ;;
+			2) echo ' 请输入 pure 超胞 CIF/VASP：'; read -r value || return 1; [ -n "$value" ] && pristine_supercell_cif="$value" ;;
+			3) echo ' 请输入掺杂/缺陷超胞 CIF/VASP：'; read -r value || return 1; [ -n "$value" ] && defect_supercell_cif="$value" ;;
+			4) echo ' 请输入计算前缀：'; read -r value || return 1; if [ -n "$value" ] && qe_validate_calc_prefix "$value"; then calc_prefix="$value"; fi ;;
+			5) echo ' 请输入目标 K 点间距，单位 1/Angstrom：'; read -r value || return 1; echo "$value" | awk 'NF==1&&$1~/^[0-9]+([.][0-9]+)?$/&&$1>0{exit 0}{exit 1}' && k_spacing="$value" ;;
 			6) return 1 ;;
 			*) echo ' 请输入 0-6。' ;;
 		esac

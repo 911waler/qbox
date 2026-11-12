@@ -98,6 +98,11 @@ function run_qe_phonon_calculation (){
         stage_rc=$?
         if [ "$stage_rc" -ne 0 ]; then
             statuses[$index]=failed
+            if [ "$stage" = ph ] && grep -Eiq 'Wrong[[:space:]]+classes[[:space:]]+for[[:space:]]+C_?3v' "$directory/ph.out"; then
+                echo ' QE ph.x 的 C3v 对称性分类失败（divide_class）；后续声子步骤已停止。' >&2
+                echo " 请检查结构与对称性识别，并核对 QE 版本。完整错误日志：$directory/ph.out" >&2
+                echo ' 如需关闭对称性进行对照，请先明确选择计算设置，再在独立目录重新计算。当前输入和对称性设置保持不变。' >&2
+            fi
             break
         fi
         statuses[$index]="$stage_status"

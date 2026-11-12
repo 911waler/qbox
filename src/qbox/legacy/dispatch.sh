@@ -102,16 +102,19 @@ qbox_python() {
 }
 
 function qe_read_choice (){
-	local output_var="$1" allowed="$2" invalid_message="$3" input_value
+	local output_var="$1" allowed="$2" invalid_message="$3" input_value allowed_choice
 	[[ "$output_var" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || return 2
 	while true; do
-		if ! IFS= read -r input_value; then
+		if ! IFS=$' \t' read -r input_value; then
 			return 1
 		fi
-		case " $allowed " in
-			*" $input_value "*) printf -v "$output_var" '%s' "$input_value"; return 0 ;;
-		esac
-		echo "$invalid_message"
+		for allowed_choice in $allowed; do
+			if [ "$input_value" = "$allowed_choice" ]; then
+				printf -v "$output_var" '%s' "$input_value"
+				return 0
+			fi
+		done
+		echo "$invalid_message" >&2
 	done
 }
 

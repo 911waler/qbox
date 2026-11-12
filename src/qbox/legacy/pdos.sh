@@ -539,7 +539,7 @@ function run_qe_pdos_calculation (){
 	echo '================================================================================'
 	echo
 	echo ' 如需分析掺杂原子及近邻 PDOS，可运行后处理功能：'
-	echo " qbox 28"
+	echo " qbox --task dopant-pdos"
 	if [ "$scf_status" == "failed" ] || [ "$nscf_status" == "failed" ] || [ "$pdos_status" == "failed" ] || [ "$clean_status" == "failed" ] || [ "$sum_status" == "failed" ] || [ "$plot_status" == "failed" ]; then
 		return 1
 	fi
@@ -565,7 +565,7 @@ function redraw_qe_pdos_plot (){
 		echo
 		echo " 错误：未找到 PDOS 绘图数据目录：$pdos_dir"
 		if [ "$plot_scope" == "calcdir" ]; then
-			echo ' 请先完成 13) PDOS计算，或确认当前目录是计算主目录。'
+			echo ' 请先完成 qbox --task pdos，或确认当前目录是计算主目录。'
 		fi
 		return 1
 	fi
@@ -574,7 +574,7 @@ function redraw_qe_pdos_plot (){
 		echo
 		echo " 错误：${pdos_dir} 中未找到内置 sumdos 汇总后的 *_tot.dat 或轨道 .dat 文件。"
 		if [ "$plot_scope" == "calcdir" ]; then
-			echo ' 请先完成 13) PDOS计算中的 cleanPDOS 和 sumdos 步骤。'
+			echo ' 请先完成 qbox --task pdos 中的 cleanPDOS 和 sumdos 步骤。'
 		fi
 		return 1
 	fi
@@ -655,7 +655,7 @@ function analyze_qe_dopant_pdos (){
 	done
 	if ! compgen -G "${pdos_dir}/*.pdos_atm#*" >/dev/null; then
 		echo " 错误：${pdos_dir} 中未找到原始 *.pdos_atm#* 文件。"
-		echo ' 请先完成 13) PDOS计算中的 projwfc.x 和 cleanPDOS 步骤。'
+		echo ' 请先完成 qbox --task pdos 中的 projwfc.x 和 cleanPDOS 步骤。'
 		return 1
 	fi
 

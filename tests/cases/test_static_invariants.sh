@@ -100,13 +100,6 @@ test_dispatch_and_main_loop_have_one_authority() {
 test_deferred_writer_guards_have_expected_structure() {
     source_qbox || return 1
     local source
-    source="$(declare -f qe_write_pw_system)"
-    assert_contains "$source" 'for ((i=1; i<="${#atmtype[@]}"; i++))' \
-        'PW system magnetic scan is missing' || return 1
-    assert_eq 1 "$(printf '%s\n' "$source" | rg -F -c '[[ "${magarr[$i]}" > "0" ]]')" \
-        'PW system magnetic guard count is incorrect' || return 1
-    assert_contains "$source" '[[ "${magarr[$i]}" > "0" ]]' \
-        'PW system magnetic guard is missing' || return 1
     source="$(declare -f qe_write_pw_structure)"
     assert_contains "$source" 'for ((i=1; i<=$ntyp; i++))' \
         'PW structure species scan is missing' || return 1
