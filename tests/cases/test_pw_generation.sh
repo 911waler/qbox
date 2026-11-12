@@ -230,6 +230,32 @@ cell optimization for 2D materials|water.vcrelax.in|water.vcrelax-2d.in
 CASES
 }
 
+test_pw_generation_without_symlink_support() {
+    local sandbox
+    sandbox="$(new_sandbox)" || return 1
+    (
+        cd "$sandbox" || exit 1
+        prepare_pw_generation_state "$sandbox" || exit 1
+        # Model the filesystem error reported from a shared calculation folder.
+        ln() { printf 'ln: cannot create symbolic link: Operation not permitted\n' >&2; return 1; }
+        rtask='energy'
+        qe_generate_pw_input >generator.log 2>&1 || {
+            cat generator.log >&2
+            fail 'SCF generation requires symbolic-link support'
+            exit 1
+        }
+        assert_file_equals "$TESTS_DIR/fixtures/expected/pw/water.scf.in" water.scf.in || exit 1
+        assert_file_equals "$STRUCTURE_FIXTURE" water.cif || exit 1
+        assert_file_equals "$QE_TMP_FIXTURE" water_QE.tmp || exit 1
+        [ -z "$(find . -maxdepth 1 -type d -name '.qbox-pwin.*' -print -quit)" ] || {
+            fail 'SCF generation leaked its staging directory'
+            exit 1
+        }
+        assert_eq 0 "${#QE_CLEANUP_PATHS[@]}" 'SCF generation leaked a cleanup registration'
+    )
+}
+
+run_test 'SCF generation works without symbolic-link support' test_pw_generation_without_symlink_support
 run_test 'task profile sets every field' test_task_profile_sets_every_field
 run_test 'task profile clears stale fields and rejects unknown' test_task_profile_clears_stale_fields_and_rejects_unknown
 run_test 'PW writer interfaces are top-level' test_pw_writer_interfaces_are_top_level

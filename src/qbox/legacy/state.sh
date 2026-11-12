@@ -403,12 +403,14 @@ function qe_generate_in_staging (){
     }
 
     stage_output="$stage/$output"
-    ln -s -- "$QE_STRUCT_TMP" "$stage/${prefix}_QE.tmp" || status=$?
+    # Shared calculation filesystems may allow regular files but reject symlinks.
+    # Copy the small structure inputs while keeping output publication atomic.
+    cp -- "$QE_STRUCT_TMP" "$stage/${prefix}_QE.tmp" || status=$?
     if [ "$status" -eq 0 ]; then
         for source in "${prefix}.cif" "${prefix}.vasp" "${prefix}.gjf" "${prefix}.xyz" "${prefix}.pdb"; do
             if [ -e "$source" ]; then
                 source_path="$(readlink -f -- "$source")" || { status=1; break; }
-                ln -s -- "$source_path" "$stage/$source" || { status=$?; break; }
+                cp -- "$source_path" "$stage/$source" || { status=$?; break; }
             fi
         done
     fi
