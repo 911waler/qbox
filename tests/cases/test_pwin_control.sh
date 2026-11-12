@@ -73,18 +73,7 @@ test_pwin_case_loop_has_no_unreachable_labels() {
 }
 
 write_pwin_mock_qe_tmp() {
-    local output="$1"
-    printf '%s\n' \
-        '&SYSTEM' \
-        ' nat 1' \
-        ' ntyp 1' \
-        '/' \
-        'CELL_PARAMETERS angstrom' \
-        ' 1.0 0.0 0.0' \
-        ' 0.0 1.0 0.0' \
-        ' 0.0 0.0 1.0' \
-        'ATOMIC_POSITIONS angstrom' \
-        ' Si 0.0 0.0 0.0' >"$output"
+    cp "$PROJECT_ROOT/tests/fixtures/qe-inputs/water_QE.tmp" "$1"
 }
 
 run_stubbed_pwin_return() {
@@ -120,7 +109,7 @@ INPUT
 
 prepare_stubbed_pwin_sandbox() {
     local sandbox="$1"
-    printf 'data_test\n' >"$sandbox/structure.cif"
+    cp "$PROJECT_ROOT/tests/fixtures/structures/water.cif" "$sandbox/structure.cif"
     write_pwin_mock_qe_tmp "$sandbox/mock_QE.tmp"
     printf 'keep this sibling\n' >"$sandbox/sample_QE.tmp.sibling"
 }

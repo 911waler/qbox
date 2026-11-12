@@ -23,7 +23,7 @@ class CifBridgeTests(unittest.TestCase):
         self.pseudo_root = Path(pseudo_root.name)
         self.pseudo_dir = self.pseudo_root / 'QE/SSSP'
         self.pseudo_dir.mkdir(parents=True)
-        (self.pseudo_dir / 'Fe.upf').write_text('test pseudo')
+        (self.pseudo_dir / 'Fe.upf').write_text('<UPF version="2.0.1"><PP_HEADER element="Fe" pseudo_type="NC" z_valence="8"/></UPF>\n')
         self.scf = SCF.replace("pseudo_dir='../pseudos'", f"pseudo_dir='{self.pseudo_dir}'")
         environment = patch.dict(os.environ, {'QBOX_PSEUDO_ROOT': str(self.pseudo_root)})
         environment.start()
@@ -203,8 +203,9 @@ class CifBridgeTests(unittest.TestCase):
             binary.chmod(0o755)
         pseudo = root / 'pseudo'
         (pseudo / 'QE/SSSP').mkdir(parents=True)
-        for name in ('H.UPF', 'O.UPF'):
-            (pseudo / 'QE/SSSP' / name).write_text('test pseudo')
+        for element, valence in (('H', 1), ('O', 6)):
+            (pseudo / 'QE/SSSP' / f'{element}.UPF').write_text(
+                f'<UPF version="2.0.1"><PP_HEADER element="{element}" pseudo_type="US" z_valence="{valence}"/></UPF>\n')
         env = {**os.environ, 'PYTHONPATH': str(ROOT / 'src'), 'QBOX_PYTHON': sys.executable,
                'QBOX_MULTIWFN_HOME': str(tools), 'QBOX_PSEUDO_ROOT': str(pseudo),
                'PATH': str(tools) + os.pathsep + os.environ['PATH'],

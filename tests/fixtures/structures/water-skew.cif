@@ -1,0 +1,16 @@
+data_water_skew
+_cell_length_a 12
+_cell_length_b 15
+_cell_length_c 29
+_cell_angle_alpha 6.73292132685961
+_cell_angle_beta 65.5566645723026
+_cell_angle_gamma 68.899803975907
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+O1 O 0.520833333333333 1.44607843137255 -0.588235294117647
+H2 H 0.520833333333333 1.21137254901961 -0.454117647058824
+H3 H 0.577083333333333 1.69107843137255 -0.728235294117648

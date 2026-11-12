@@ -369,6 +369,8 @@ function qe_generate_ldos_input (){
 	local gen_mode gen_dir scf_out outdir calc_prefix info_prefix fermi_energy xgrid ygrid zgrid
 	local axis axis_grid det_choices det_choice1 det_choice2 det_choice3 det width emin emax delta_label deltae
 	local choice value output_file info_file box_count calc_command reference_out run_note reference_search_dir display_reference_path plotboxes broadening_warning
+	local prefix_override='' identity_info='' identity_error=''
+	calc_prefix=''
 
 	if [ "`basename "$PWD"`" == "LDOS" ]; then
 		gen_mode="current"
@@ -413,6 +415,11 @@ function qe_generate_ldos_input (){
 
 		if [ -n "$reference_out" ] && [ -f "$reference_out" ]; then
 			read info_prefix fermi_energy xgrid ygrid zgrid <<< `qe_ldos_read_reference_info "$reference_out"`
+			[ "$info_prefix" != '-' ] || info_prefix=''
+			[ "$fermi_energy" != '-' ] || fermi_energy=''
+			[ "$xgrid" != '-' ] || xgrid=''
+			[ "$ygrid" != '-' ] || ygrid=''
+			[ "$zgrid" != '-' ] || zgrid=''
 			if grep -qi "Gaussian smearing, width (Ry)=" "$reference_out"; then
 				broadening_warning="yes"
 			else
@@ -427,18 +434,14 @@ function qe_generate_ldos_input (){
 			broadening_warning="no"
 		fi
 
-		if [ -z "$calc_prefix" ]; then
-			if [ -n "$fname1" ] && [ -f "$fname1" ]; then
-				calc_prefix="${fname1##*/}"
-				calc_prefix="${calc_prefix%.*}"
-			elif [ -n "$prefix" ] && [ "$prefix" != "$fname1" ]; then
-				calc_prefix="$prefix"
-			elif [ -n "$info_prefix" ]; then
-				calc_prefix="$info_prefix"
-			fi
-		fi
-		if [ -z "$calc_prefix" ] && [ -n "$info_prefix" ]; then
-			calc_prefix="$info_prefix"
+		# Keep errors visible while allowing menu option 2 to make an explicit
+		# choice before publication. Input/reference paths determine save identity.
+		if identity_info="$(qbox_python -m qbox.io.ldos_identity "${fname1:-}" "$reference_out" "${prefix:-}" "$prefix_override" "$gen_dir" 2>&1)"; then
+			IFS=$'\t' read -r calc_prefix outdir <<< "$identity_info"
+			identity_error=''
+		else
+			identity_error="$identity_info"
+			calc_prefix="$prefix_override"
 		fi
 
 		case "$axis" in
@@ -475,6 +478,7 @@ function qe_generate_ldos_input (){
 		echo " 0) 生成 ldos.in"
 		echo " 1) 生成位置：$([ "$gen_mode" == "ldosdir" ] && echo "LDOS/ldos.in" || echo "./ldos.in")"
 		echo " 2) 计算文件前缀：${calc_prefix:-未设置}"
+		[ -z "$identity_error" ] || echo " 错误：${identity_error}"
 		echo " 3) outdir：${outdir}"
 		echo " 4) LDOS 分层方向：${axis}"
 		echo " 5) det：${det:-未设置}"
@@ -493,6 +497,10 @@ function qe_generate_ldos_input (){
 		fi
 		case "$choice" in
 			"0")
+				if [ -n "$identity_error" ]; then
+					echo " 错误：${identity_error}" >&2
+					continue
+				fi
 				if [ -z "$calc_prefix" ]; then
 					echo ' 错误：计算文件前缀未设置。'
 					continue
@@ -574,8 +582,10 @@ function qe_generate_ldos_input (){
 				read -r value || return 1
 				if [ -n "$value" ]; then
 					calc_prefix="$value"
+					prefix_override="$value"
 				elif [ -z "$calc_prefix" ] && [ -n "$info_prefix" ]; then
 					calc_prefix="$info_prefix"
+					prefix_override="$info_prefix"
 				fi
 				;;
 			"3")

@@ -126,6 +126,11 @@ test_md_baseline_output_is_stable() {
         qe_md_pseudo_file() { printf '%s.UPF\n' "${atm[$1]}"; }
         default_cutoffs_from_pseudos() { printf '%s\n' '45 400'; }
         qe_estimate_nelec_from_current_pwin_context() { printf '%s\n' '10'; }
+        # Isolate writer/staging tests from the separately tested UPF validation.
+        qe_validate_selected_species() {
+            QE_VALIDATED_SPECIES_MASS=([1]=1.008 [2]=15.999)
+            QE_VALIDATED_SPECIES_PSEUDO=([1]=H.UPF [2]=O.UPF)
+        }
         qe_generate_md_input
     )
     status=$?
@@ -559,6 +564,7 @@ test_context_parser_preserves_nontrivial_lengths_and_k_rounding() {
             '   O 5.000000000 5.000000000 5.000000000' \
             '   H 5.570000000 5.000000000 5.000000000' \
             '   H 4.810000000 5.540000000 5.000000000' >"$custom_tmp"
+        cp "$PROJECT_ROOT/tests/fixtures/structures/water-skew.cif" "$fname1"
         export QBOX_MOCK_QE_TMP="$custom_tmp"
         qe_prepare_structure_context "$fname1" || exit 1
         assert_eq 12.000000000 "$QE_STRUCT_A_1" 'first nontrivial vector length changed' || exit 1

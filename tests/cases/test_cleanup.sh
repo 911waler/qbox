@@ -306,14 +306,7 @@ test_cluster_velocity_concurrent_sandboxes_preserve_sentinels() {
     second="$(new_sandbox)" || return 1
     barrier_dir="$(new_sandbox)" || return 1
     for sandbox in "$first" "$second"; do
-        cat >"$sandbox/molecule.cif" <<'EOF'
-data_molecule
-loop_
-_atom_site_type_symbol
-_atom_site_label
-C C1
-H H1
-EOF
+        cp "$PROJECT_ROOT/tests/fixtures/structures/water.cif" "$sandbox/molecule.cif"
         printf 'user-owned symbols\n' >"$sandbox/.atomic_velocity_symbols.tmp"
     done
 
@@ -322,7 +315,7 @@ EOF
         (
             cd "$sandbox" || exit 1
             printf '0\n' | env -i PATH="$PATH" HOME="${HOME:-/tmp}" TMPDIR="${TMPDIR:-/tmp}" \
-                QBOX_TEST_MODE=1 bash --noprofile --norc -c '
+                QBOX_PYTHON="$QBOX_PYTHON" QBOX_MOCK_QE_TMP="$PROJECT_ROOT/tests/fixtures/qe-inputs/water_QE.tmp"                 QBOX_MULTIWFN_HOME="$PROJECT_ROOT/tests/mocks" QBOX_TEST_MODE=1 bash --noprofile --norc -c '
                     source "$1"
                     fname1="$2"
                     qe_set_input_path "$fname1" || exit 1
@@ -331,7 +324,7 @@ EOF
                     barrier_armed=1
                     awk() {
                         local observed
-                        if [ "${barrier_armed:-0}" = 1 ] && [ -n "${symbols_file:-}" ]; then
+                        if [ "${barrier_armed:-0}" = 1 ] && [ -n "${symbols_file:-}" ] && [ -s "$symbols_file" ]; then
                             barrier_armed=0
                             case "$symbols_file" in
                                 /*) observed="$symbols_file" ;;

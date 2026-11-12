@@ -136,9 +136,9 @@ fi
 while [[ "$pwin_arg" != "14" ]]; do
 	case $pwin_arg in
 		"0")
-			echo ' 输入文件已在当前文件夹生成。'
 			qe_generate_pw_input
 			pwin_gen_status=$?
+			[ "$pwin_gen_status" -ne 0 ] || echo ' 输入文件已在当前文件夹生成。'
 			qe_release_structure_context_with_status "$pwin_gen_status"
 			return $?
 			;;
@@ -1053,21 +1053,11 @@ function qe_write_pw_structure (){
 		printf '     %.9f    %.9f    %.9f\n' "$x" "$y" "$z" >> "$outfile"
 	done
 
-	# Preserve the H-Rn lookup range and ambient atmindex state.
 	echo " " >> "$outfile"
 	echo " ATOMIC_SPECIES" >> "$outfile"
-	for ((i=1;i<=$ntyp;i++))
-	do
-		for ((j=1;j<=86;j++))
-		do
-			if [ "${atmtype[$i]}" == "${atm[$j]}" ]; then
-				atmindex=$j
-			fi
-		done
-		ppfile=$(pseudo_file_by_lib "$pseudolib" "$atmindex")
-		echo -e "   "${atmtype[$i]}" \t"${atmmass[$atmindex]}" \t"${ppfile}"" >> "$outfile"
+	for ((i=1; i<=ntyp; i++)); do
+		echo -e "   ${atmtype[$i]} \t${QE_VALIDATED_SPECIES_MASS[$i]} \t${QE_VALIDATED_SPECIES_PSEUDO[$i]}" >> "$outfile"
 	done
-
 	echo " " >> "$outfile"
 	echo " ATOMIC_POSITIONS angstrom" >> "$outfile"
 	for ((i=1; i<=natm; i++)); do
@@ -1102,9 +1092,9 @@ function qe_write_pw_kpoints (){
 			return 1
 		}
 		if [ "$band_kpath_mode" == "spacing" ]; then
-			qe_embedded_find_path "$prefix.cif" --mode spacing --spacing "$band_kpath_spacing" > "$kpath_tmp" 2> "$kpath_err"
+			qe_embedded_find_path --qe-structure "$QE_STRUCT_TMP" --mode spacing --spacing "$band_kpath_spacing" > "$kpath_tmp" 2> "$kpath_err"
 		else
-			qe_embedded_find_path "$prefix.cif" --mode fixed --points "$band_kpath_points" > "$kpath_tmp" 2> "$kpath_err"
+			qe_embedded_find_path --qe-structure "$QE_STRUCT_TMP" --mode fixed --points "$band_kpath_points" > "$kpath_tmp" 2> "$kpath_err"
 		fi
 		kpath_status=$?
 		if [ "$kpath_status" -eq 0 ]; then
@@ -1114,7 +1104,7 @@ function qe_write_pw_kpoints (){
 			qe_cleanup_unregister "$kpath_err"
 			return 0
 		fi
-		echo " Error: failed to generate K_POINTS path from $prefix.cif." >&2
+		echo " Error: failed to generate K_POINTS path from $QE_STRUCT_TMP." >&2
 		cat "$kpath_err" >&2
 		rm -f "$kpath_tmp" "$kpath_err"
 		qe_cleanup_unregister "$kpath_tmp"
@@ -1212,6 +1202,7 @@ function qe_generate_pw_input (){
 	local output
 	qe_validate_calc_prefix "$prefix" || return 1
 	qe_task_profile "$rtask" || return 1
+	qe_validate_selected_species "$pseudolib" || return 1
 	output="$QE_TASK_OUTPUT"
 	qe_generate_in_staging pwin "$output" qe_generate_pw_input_unsafe
 }

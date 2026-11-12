@@ -61,8 +61,9 @@ class PhononCifEntrypointTests(unittest.TestCase):
         tools.mkdir()
         fixture = tools / 'silicon_QE.tmp'
         fixture.write_text('''&SYSTEM
- nat 2
- ntyp 1
+ ibrav=0,
+ nat=2,
+ ntyp=1,
 /
 CELL_PARAMETERS angstrom
 0 2.7 2.7
@@ -85,7 +86,7 @@ Si 1.35 1.35 1.35
             binary.chmod(0o755)
         pseudos = root / 'pseudos' / 'QE' / 'SSSP'
         pseudos.mkdir(parents=True)
-        (pseudos / 'Si.UPF').write_text('test pseudo')
+        (pseudos / 'Si.UPF').write_text('<UPF version="2.0.1"><PP_HEADER element="Si" pseudo_type="NC" z_valence="4"/></UPF>\n')
         return {
             'QBOX_MULTIWFN_HOME': str(tools), 'QBOX_PSEUDO_ROOT': str(root / 'pseudos'),
             'PATH': str(tools) + os.pathsep + os.environ['PATH'],

@@ -62,6 +62,15 @@ prepare_pw_generation_state() {
     # Keep the characterization independent of installed pseudo files while
     # preserving the normal H/O, nonmagnetic defaults.
     pseudo_dir_by_lib() { printf '%s\n' '/mock/SSSP'; }
+    # These formatting goldens intentionally use an unavailable /mock path.
+    # Exercise real species/pseudo rejection in test_species_ldos_identity.sh;
+    # here provide the validated writer rows for the fixed H/O fixture only.
+    qe_validate_selected_species() {
+        [ "$1" = SSSP ] && [ "${atmtype[1]}" = H ] && [ "${atmtype[2]}" = O ] || return 1
+        QE_VALIDATED_SPECIES_INDEX=([1]=1 [2]=8)
+        QE_VALIDATED_SPECIES_MASS=([1]="${atmmass[1]}" [2]="${atmmass[8]}")
+        QE_VALIDATED_SPECIES_PSEUDO=([1]="${SSSPlib[1]}" [2]="${SSSPlib[8]}")
+    }
     default_cutoffs_from_pseudos() { printf '%s\n' '35 400'; }
     qe_estimate_nelec_from_current_pwin_context() { printf '%s\n' '10'; }
 }
@@ -201,28 +210,16 @@ test_unknown_functional_preserves_output() {
     )
 }
 
-test_element_range_and_ambient_atmindex_are_source_locked() {
-    local body source
-    body="$(declare -f qe_write_pw_structure)"
-    source="$(declare -f qe_write_pw_structure)"
-    assert_contains "$source" 'for ((j=1; j<=86; j++))' \
-        'PW element lookup range changed' || return 1
-    assert_contains "$source" 'if [ "${atmtype[$i]}" == "${atm[$j]}" ]; then' \
-        'PW element lookup no longer matches symbols' || return 1
-    assert_contains "$source" 'atmindex=$j' \
-        'PW element lookup no longer records the matched index' || return 1
-    assert_contains "$source" 'atmmass[$atmindex]' \
-        'PW structure writer no longer uses the matched atomic mass' || return 1
-    assert_contains "$source" 'pseudo_file_by_lib "$pseudolib" "$atmindex"' \
-        'PW structure writer no longer uses the matched pseudopotential' || return 1
-    assert_not_contains "$source" 'atmindex='"''" \
-        'PW structure writer resets ambient atmindex' || return 1
-    assert_not_contains "$body" 'atmindex=""' \
-        'PW structure writer clears ambient atmindex' || return 1
-    assert_not_contains "$body" "atmindex=''" \
-        'PW structure writer clears ambient atmindex' || return 1
-    assert_not_contains "$body" 'atmindex=0' \
-        'PW structure writer resets ambient atmindex'
+test_structure_writer_uses_validated_rows_without_ambient_index() {
+    local sandbox rows
+    sandbox="$(new_sandbox)" || return 1
+    prepare_pw_generation_state "$sandbox" || return 1
+    qe_validate_selected_species SSSP || return 1
+    atmindex=86
+    qe_write_pw_structure "$sandbox/structure.in" || return 1
+    rows="$(awk '/ATOMIC_SPECIES/{species=1;next} /ATOMIC_POSITIONS/{species=0} species && NF {print $1, $2, $3}' "$sandbox/structure.in")"
+    assert_eq $'H 1.008 H.UPF\nO 15.999 O.UPF' "$rows" || return 1
+    assert_eq 86 "$atmindex" 'structure writer changed ambient element lookup state'
 }
 
 test_writer_bodies_do_not_reinterpret_rtask() {
@@ -290,7 +287,7 @@ run_test 'task profile clears stale fields and rejects unknown' test_task_profil
 run_test 'unsupported functional preserves old input' test_unknown_functional_preserves_output
 run_test 'PW writer interfaces are top-level' test_pw_writer_interfaces_are_top_level
 run_test 'magnetization is numeric and does not leak between generations' test_magnetization_is_numeric_and_does_not_leak
-run_test 'element range and ambient atmindex stay source-locked' test_element_range_and_ambient_atmindex_are_source_locked
+run_test 'structure writer uses validated rows without ambient index' test_structure_writer_uses_validated_rows_without_ambient_index
 run_test 'PW writers do not reinterpret rtask' test_writer_bodies_do_not_reinterpret_rtask
 run_test 'PW generation matches expected goldens' test_pw_generation_goldens
 finish_tests

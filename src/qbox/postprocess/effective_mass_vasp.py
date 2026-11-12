@@ -5,6 +5,7 @@ import argparse
 import math
 import re
 import os
+import tempfile
 from typing import List, Tuple, Dict, Any, Optional
 
 import numpy as np
@@ -705,7 +706,8 @@ def main(argv=None):
                 fit = quad_fit_effective_mass(k_fit, E_fit, k0_seg)
                 dir_name = make_direction_name(cbm_label, seg_start_label)
                 key = (idx_min, si, dir_name)
-                if key not in written_rows:
+                if (key not in written_rows and fit["mstar_m0"] > 0
+                        and all(math.isfinite(value) for value in fit.values())):
                     written_rows.add(key)
                     fit_records.append({"cbm_idx": idx_min, "dir_name": f"{dir_name} (idx={idx_min})", "fit_indices": idxs})
 
@@ -725,7 +727,8 @@ def main(argv=None):
                 fit = quad_fit_effective_mass(k_fit, E_fit, k0_seg)
                 dir_name = make_direction_name(cbm_label, seg_end_label)
                 key = (idx_min, si, dir_name)
-                if key not in written_rows:
+                if (key not in written_rows and fit["mstar_m0"] > 0
+                        and all(math.isfinite(value) for value in fit.values())):
                     written_rows.add(key)
                     fit_records.append({"cbm_idx": idx_min, "dir_name": f"{dir_name} (idx={idx_min})", "fit_indices": idxs})
 
@@ -736,18 +739,32 @@ def main(argv=None):
                         f"{fit['r2']:8.5f}  {fit['rmse_eV']:10.6e}  {note}"
                     )
 
+    if not rows_out:
+        raise RuntimeError("无可用的有效质量拟合：需要至少三个有效取点及有限正曲率；请检查输入和拟合窗口。")
+
     dk_med = _robust_median_k_step(k)
     auto_gap = (args.valley_gap_factor * dk_med) if (args.valley_gap_k <= 0) else args.valley_gap_k
 
-    with open(args.out, "w", encoding="utf-8") as fw:
-        fw.write(f"# Emin = {Emin:.10f} eV, emin_tol = {args.emin_tol} eV\n")
-        fw.write(f"# raw low-E candidates = {len(raw_candidates)}, valley minima after clustering = {len(cbm_candidates)}\n")
-        fw.write(f"# valley_gap_k = {auto_gap:.6g} (k unit), valley_gap_factor={args.valley_gap_factor}, median(k-step)={dk_med:.6g}\n")
-        fw.write(f"# seg_match_etol={args.seg_match_etol} eV, valley_Ewin={args.valley_Ewin} eV, jump_tol={args.jump_tol} eV\n")
-        fw.write(f"# npts={args.npts}, dk={args.dk}, tol={args.tol}\n")
-        fw.write("# cbm_idx  segment_id  direction(CBM->END)  k0  E0  d2E/dk2(eV·Å^2)  m_eff(m0)  R2  RMSE(eV)  note\n")
-        for line in rows_out:
-            fw.write(line + "\n")
+    # Keep the copied fitter standalone: atomic publication uses only stdlib.
+    staged_output = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False,
+                                         dir=os.path.dirname(os.path.abspath(args.out)),
+                                         prefix="."+os.path.basename(args.out)+".", suffix=".tmp") as fw:
+            staged_output = fw.name
+            fw.write(f"# Emin = {Emin:.10f} eV, emin_tol = {args.emin_tol} eV\n")
+            fw.write(f"# raw low-E candidates = {len(raw_candidates)}, valley minima after clustering = {len(cbm_candidates)}\n")
+            fw.write(f"# valley_gap_k = {auto_gap:.6g} (k unit), valley_gap_factor={args.valley_gap_factor}, median(k-step)={dk_med:.6g}\n")
+            fw.write(f"# seg_match_etol={args.seg_match_etol} eV, valley_Ewin={args.valley_Ewin} eV, jump_tol={args.jump_tol} eV\n")
+            fw.write(f"# npts={args.npts}, dk={args.dk}, tol={args.tol}\n")
+            fw.write("# cbm_idx  segment_id  direction(CBM->END)  k0  E0  d2E/dk2(eV·Å^2)  m_eff(m0)  R2  RMSE(eV)  note\n")
+            for line in rows_out:
+                fw.write(line + "\n")
+        os.replace(staged_output, args.out)
+        staged_output = None
+    finally:
+        if staged_output is not None:
+            os.unlink(staged_output)
 
     plot_band_with_fit_points(k, E, cbm_candidates, fit_records, labels, args.png, tol=args.tol)
     plot_band_em_detail(k, E, cbm_candidates, fit_records, labels, args.png_detail, tol=args.tol)

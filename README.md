@@ -6,6 +6,8 @@ qbox is a command-line toolkit for preparing, running, and post-processing
 Quantum ESPRESSO workflows. It supports common SCF, relaxation, NSCF, band,
 PDOS, phonon, molecular-dynamics, and convergence-scan tasks.
 
+See the [0.1.2 repair notes](docs/releases/0.1.2.md) for structure and output validation changes.
+
 ## Installation (recommended)
 
 Use the same lightweight `qbox-<version>-linux-installer.tar.gz` for personal
@@ -69,7 +71,7 @@ Maintainers can build the wheel and unified installer with:
 
 ```bash
 python -m pip wheel --no-deps . -w dist/lightweight
-python tools/build-lightweight-installer.py --wheel dist/lightweight/qbox-0.1.1-py3-none-any.whl --output dist/lightweight
+python tools/build-lightweight-installer.py --wheel dist/lightweight/qbox-0.1.2-py3-none-any.whl --output dist/lightweight
 ```
 
 The builder reads the version from wheel metadata and emits a deterministic
@@ -296,7 +298,7 @@ QBOX_PYTHON=/path/to/python3 bash tests/run.sh
 
 Tests cover file outputs, menus, dispatch, failure propagation, cleanup and Python
 module behavior using fixtures; they do not launch production QE calculations.
-After building a wheel, run `python tools/verify-wheel.py dist/qbox-0.1.1-py3-none-any.whl`
+After building a wheel, run `python tools/verify-wheel.py dist/qbox-0.1.2-py3-none-any.whl`
 with the analysis dependencies available to check an isolated local installation.
 
 ## Citation

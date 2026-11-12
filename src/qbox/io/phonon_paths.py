@@ -18,6 +18,10 @@ def _load_cif_structure(cif_file):
     pymatgen otherwise warns for valid label-only Multiwfn CIFs, and silently
     defaults malformed occupancies or drops unrecognized atom labels.
     """
+    # Apply the same occupancy/geometry rules as all conversion frontends
+    # before pymatgen can drop or sanitize malformed source rows.
+    from qbox.io.cif_structure import load_ordered_cif
+    load_ordered_cif(cif_file, require_symmetry=True)
     from pymatgen.core import Composition, Element
     from pymatgen.io.cif import CifFile, CifParser, str2float
 

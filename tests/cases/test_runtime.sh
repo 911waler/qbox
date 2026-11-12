@@ -622,8 +622,8 @@ test_input_generation_does_not_require_pw_executable() {
             'H 0 0 0' >"$QE_STRUCT_TMP"
         natm=1
         ntyp=1
-        begcellpos=1
-        endcellpos=3
+        begcellpos=2
+        endcellpos=4
         begatmpos=6
         endatmpos=6
         atmtype[1]='H'
@@ -650,7 +650,9 @@ test_input_generation_does_not_require_pw_executable() {
         pwin_diago_thr_init='1.D-8'
         pwin_ecutwfc_override=''
         pwin_ecutrho_override=''
-        pseudo_dir_by_lib() { printf '%s\n' '/mock/SSSP'; }
+        mkdir "$sandbox/pseudos"
+        printf '<UPF version="2.0.1"><PP_HEADER element="H" pseudo_type="NC"/></UPF>\n' > "$sandbox/pseudos/H.UPF"
+        pseudo_dir_by_lib() { printf '%s\n' "$sandbox/pseudos"; }
         pseudo_file_by_lib() { printf '%s\n' 'H.UPF'; }
         qe_estimate_nelec_from_current_pwin_context() { printf '%s\n' '1'; }
         default_cutoffs_from_pseudos() { printf '%s\n' '35 400'; }

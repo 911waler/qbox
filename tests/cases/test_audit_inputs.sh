@@ -2,6 +2,13 @@
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/test_helper.sh"
 source_qbox
 
+# Interactive input tests require real selected pseudo identities but do not
+# require the workstation's shared library. Keep their H/O UPFs private.
+sssppath="$TEST_TMP_ROOT/input-pseudos"
+mkdir -p "$sssppath"
+printf '<UPF version="2.0.1"><PP_HEADER element="H" pseudo_type="US" z_valence="1"/></UPF>\n' > "$sssppath/${SSSPlib[1]}"
+printf '<UPF version="2.0.1"><PP_HEADER element="O" pseudo_type="PAW" z_valence="6"/></UPF>\n' > "$sssppath/${SSSPlib[8]}"
+
 test_functional_choice_is_stable() {
     local sandbox choice expected
     for choice in 1 2 4 5; do

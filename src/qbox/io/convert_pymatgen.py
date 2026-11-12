@@ -4,13 +4,27 @@ def main(argv=None):
     """Run the workflow with explicit CLI-style arguments."""
     import sys
     _argv = [__file__, *(sys.argv[1:] if argv is None else argv)]
-    import sys
-    from pymatgen.core import Structure
-
     mode, infile, outfile = _argv[1], _argv[2], _argv[3]
-    fmt = "poscar" if mode == "cif2vasp" else "cif"
+    from qbox.io.cif_structure import (atomic_output, load_ordered_cif, validate_geometry,
+                                       check_conversion, poscar_has_species_labels)
+    if mode == 'cif2vasp':
+        from qbox.io.convert_basic import main as convert
+        return convert([mode, infile, outfile])
+    if mode != 'vasp2cif':
+        raise ValueError('unknown conversion mode')
+    if poscar_has_species_labels(infile):
+        from qbox.io.convert_basic import main as convert
+        return convert([mode, infile, outfile])
+    from pymatgen.core import Structure
     structure = Structure.from_file(infile)
-    structure.to(filename=outfile, fmt=fmt)
+    if not structure.is_ordered:
+        raise ValueError('conversion requires ordered sites')
+    validate_geometry(structure.lattice.matrix, structure.frac_coords)
+    with atomic_output(outfile, '.cif') as staged:
+        structure.to(filename=str(staged), fmt='cif')
+        result = load_ordered_cif(staged)
+        check_conversion(structure.lattice.matrix,[str(site.specie) for site in structure],
+                         structure.frac_coords,result)
 
 
 if __name__ == "__main__":

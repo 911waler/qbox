@@ -284,17 +284,8 @@ function qe_generate_md_input_unsafe (){
     echo '' >> "$mdfile"
 
     echo ' ATOMIC_SPECIES' >> "$mdfile"
-    for ((i=1;i<=$ntyp;i++))
-    do
-        atmindex=''
-        for ((j=1;j<=103;j++))
-        do
-            if [ "${atmtype[$i]}" == "${atm[$j]}" ]; then
-                atmindex=$j
-            fi
-        done
-        ppfile="$(qe_md_pseudo_file "$atmindex")"
-        echo -e "   ${atmtype[$i]} \t${atmmass[$atmindex]} \t${ppfile}" >> "$mdfile"
+    for ((i=1; i<=ntyp; i++)); do
+        echo -e "   ${atmtype[$i]} \t${QE_VALIDATED_SPECIES_MASS[$i]} \t${QE_VALIDATED_SPECIES_PSEUDO[$i]}" >> "$mdfile"
     done
     echo '' >> "$mdfile"
 
@@ -369,68 +360,48 @@ function qe_generate_md_input_unsafe (){
             # the element sequence in ATOMICs_VELOCITIES must occur as one unique
             # contiguous block in the current ATOMIC_POSITIONS list. This avoids
             # assigning velocities to slab/substrate atoms with the same elements.
-            sed -n "${begatmpos},${endatmpos}p" ${prefix}_QE.tmp | awk -v vfile="ATOMICs_VELOCITIES" '
-                BEGIN{
-                    nv=0;
-                    while((getline line < vfile)>0){
-                        gsub(/^[ \t]+|[ \t]+$/,"",line);
-                        if(line=="") continue;
-                        split(line,tmp);
-                        if(tmp[1]=="ATOMIC_VELOCITIES") continue;
-                        if(tmp[1] ~ /^#/) continue;
-                        if(tmp[1] ~ /^[A-Z][a-z]?$/ && tmp[2] ~ /^[-+0-9.eEdD]+$/ && tmp[3] ~ /^[-+0-9.eEdD]+$/ && tmp[4] ~ /^[-+0-9.eEdD]+$/){
-                            nv++;
-                            vel_elem[nv]=tmp[1];
-                            vx[nv]=tmp[2]; vy[nv]=tmp[3]; vz[nv]=tmp[4];
+            awk -v vfile="ATOMICs_VELOCITIES" -v first="$begatmpos" -v last="$endatmpos" '
+                function number(v) {return v ~ /^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eEdD][+-]?[0-9]+)?$/}
+                function error(message) {print "Error: ATOMICs_VELOCITIES " message > "/dev/stderr"; bad=1}
+                BEGIN {
+                    while ((getline line < vfile)>0) {
+                        gsub(/^[ \t]+|[ \t]+$/, "", line)
+                        if (line=="" || line ~ /^#/) continue
+                        count=split(line, fields)
+                        if (fields[1]=="ATOMIC_VELOCITIES") {
+                            if (count!=2 || fields[2]!="a.u.") error("must use a.u. units")
+                            continue
+                        }
+                        if (count!=4 || fields[1] !~ /^[A-Z][a-z]?([0-9_][A-Za-z0-9_]*)?$/ || !number(fields[2]) || !number(fields[3]) || !number(fields[4])) {
+                            error("contains a malformed row"); continue
+                        }
+                        nv++; ve[nv]=fields[1]
+                        for (j=2;j<=4;j++) {
+                            gsub(/[dD]/,"e",fields[j])
+                            # Overflow must not become an infinite velocity.
+                            value=fields[j]+0
+                            if (sprintf("%g",value) ~ /[iI][nN][fF]|[nN][aA][nN]/) error("contains a nonfinite velocity")
+                            v[nv,j]=value
                         }
                     }
-                    close(vfile);
+                    close(vfile)
                 }
-                {
-                    n++;
-                    elem[n]=$1;
-                }
-                END{
-                    if(nv<1){
-                        print "Warning: ATOMICs_VELOCITIES contains no valid velocity lines. All velocities are set to zero." > "/dev/stderr";
-                        for(i=1;i<=n;i++) printf "   %2s    0.000000000    0.000000000    0.000000000\n", elem[i];
-                        exit;
+                NR>=first && NR<=last {n++; elem[n]=$1}
+                END {
+                    if (nv<1 || nv>n) error("has an invalid atom count")
+                    if (bad) exit 1
+                    for (start=1;start<=n-nv+1;start++) {
+                        ok=1
+                        for (j=1;j<=nv;j++) if (elem[start+j-1]!=ve[j]) {ok=0;break}
+                        if (ok) {matches++; offset=start}
                     }
-                    if(nv>n){
-                        print "Warning: ATOMICs_VELOCITIES has more atoms than the MD structure. All velocities are set to zero." > "/dev/stderr";
-                        for(i=1;i<=n;i++) printf "   %2s    0.000000000    0.000000000    0.000000000\n", elem[i];
-                        exit;
+                    if (matches!=1) {error("does not match one unique contiguous atom block"); exit 1}
+                    for (i=1;i<=n;i++) {
+                        j=i-offset+1
+                        if (j>=1 && j<=nv) printf "   %2s    %.9f    %.9f    %.9f\n",elem[i],v[j,2],v[j,3],v[j,4]
+                        else printf "   %2s    0.000000000    0.000000000    0.000000000\n",elem[i]
                     }
-                    match_count=0;
-                    for(start=1; start<=n-nv+1; start++){
-                        ok=1;
-                        for(j=1; j<=nv; j++){
-                            if(elem[start+j-1] != vel_elem[j]){ok=0; break;}
-                        }
-                        if(ok){
-                            match_count++;
-                            match_start=start;
-                        }
-                    }
-                    if(match_count==1){
-                        match_end=match_start+nv-1;
-                        for(i=1;i<=n;i++){
-                            if(i>=match_start && i<=match_end){
-                                j=i-match_start+1;
-                                printf "   %2s    %.9f    %.9f    %.9f\n", elem[i], vx[j], vy[j], vz[j];
-                            }else{
-                                printf "   %2s    0.000000000    0.000000000    0.000000000\n", elem[i];
-                            }
-                        }
-                        printf "Info: Cluster velocity block matched atoms %d-%d using ATOMICs_VELOCITIES.\n", match_start, match_end > "/dev/stderr";
-                    }else if(match_count==0){
-                        print "Warning: The element sequence in ATOMICs_VELOCITIES was not found in ATOMIC_POSITIONS. All velocities are set to zero to avoid wrong assignment." > "/dev/stderr";
-                        for(i=1;i<=n;i++) printf "   %2s    0.000000000    0.000000000    0.000000000\n", elem[i];
-                    }else{
-                        printf "Warning: The element sequence in ATOMICs_VELOCITIES matched %d possible blocks. All velocities are set to zero to avoid assigning cluster velocity to the wrong atoms.\n", match_count > "/dev/stderr";
-                        for(i=1;i<=n;i++) printf "   %2s    0.000000000    0.000000000    0.000000000\n", elem[i];
-                    }
-                }' >> "$mdfile"
+                }' "$structure_file" >> "$mdfile" || return 1
         else
             echo ' Warning: ATOMICs_VELOCITIES was not found. All initial velocities are set to zero.'
             for ((i=1; i<=natm; i++)); do
@@ -459,7 +430,12 @@ function qe_generate_md_input (){
 	local output
 	qe_validate_calc_prefix "$prefix" || return 1
 	output="${prefix}.md.in"
-	qe_generate_in_staging md "$output" qe_generate_md_input_unsafe
+	qe_validate_selected_species "$pseudolib" || return 1
+	if [ "$md_use_atomic_velocities" = YES ] && { [ -e ATOMICs_VELOCITIES ] || [ -L ATOMICs_VELOCITIES ]; }; then
+		qe_generate_in_staging md "$output" qe_generate_md_input_unsafe "$PWD/ATOMICs_VELOCITIES"
+	else
+		qe_generate_in_staging md "$output" qe_generate_md_input_unsafe
+	fi
 }
 
 #--------------------------------- neb.x module----------------------------------------

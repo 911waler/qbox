@@ -98,6 +98,8 @@ test_prepare_and_pw_writer_avoid_repeated_parsers() {
         : > "$output"
         pseudolib=SSSP
         pseudo_file_by_lib() { printf '%s.UPF\n' "${atm[$2]}"; }
+        QE_VALIDATED_SPECIES_MASS=([1]=1.008 [2]=15.999)
+        QE_VALIDATED_SPECIES_PSEUDO=([1]=H.UPF [2]=O.UPF)
         qe_write_pw_structure "$output" || exit 1
         assert_no_invocations awk sed sort bc || exit 1
 
@@ -143,6 +145,11 @@ test_md_writer_uses_cached_rows_and_keeps_golden() {
         qe_estimate_nelec_from_current_pwin_context() { printf '%s\n' '10'; }
 
         : > "$QBOX_PROCESS_LOG"
+        # Isolate writer/staging tests from the separately tested UPF validation.
+        qe_validate_selected_species() {
+            QE_VALIDATED_SPECIES_MASS=([1]=1.008 [2]=15.999)
+            QE_VALIDATED_SPECIES_PSEUDO=([1]=H.UPF [2]=O.UPF)
+        }
         qe_generate_md_input >/dev/null || exit 1
         assert_eq 0 "$(invocation_count sed)" 'MD generation started sed for structure rows' || exit 1
         assert_eq 0 "$(invocation_count sort)" 'MD generation unexpectedly started sort' || exit 1
@@ -167,7 +174,12 @@ test_cluster_mass_is_aggregated_once_and_velocity_is_exact() {
         : > "$QBOX_PROCESS_LOG"
         install_process_wrappers "$wrappers" || exit 1
         PATH="$wrappers:$PATH"
-        qe_cluster_parse_cif_symbols() { printf '%s\n' H H O; }
+        # Supply the same ordered structure context used by PW/MD; this case
+        # measures aggregation work after structure parsing, not the parser.
+        qe_prepare_structure_context() {
+            QE_STRUCT_ATOM_LINES=([1]=$'H\t0\t0\t0' [2]=$'H\t1\t0\t0' [3]=$'O\t0\t1\t0')
+        }
+        qe_release_structure_context() { unset QE_STRUCT_ATOM_LINES; }
         fname1=dummy.cif
         cv_energy=200
         cv_direction='0 0 -1'

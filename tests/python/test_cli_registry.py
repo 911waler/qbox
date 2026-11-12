@@ -33,16 +33,16 @@ class CliRegistryTests(unittest.TestCase):
         bundled_python = self.python_prefix / "bin/python3"
         bundled_python.write_text("", encoding="utf-8")
         bundled_python.chmod(0o755)
-        identity = {"qbox_version": "0.1.1", "runtime_sha256": "c" * 64}
+        identity = {"qbox_version": "0.1.2", "runtime_sha256": "c" * 64}
         identity_bytes = (
             json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
             + "\n"
         ).encode("utf-8")
-        self.release_id = "0.1.1-" + hashlib.sha256(identity_bytes).hexdigest()
+        self.release_id = "0.1.2-" + hashlib.sha256(identity_bytes).hexdigest()
         manifest = {
             "schema_version": 1,
             "product": "qbox",
-            "qbox_version": "0.1.1",
+            "qbox_version": "0.1.2",
             "identity": identity,
             "release_id": self.release_id,
         }
@@ -243,7 +243,7 @@ class CliRegistryTests(unittest.TestCase):
         with patch.dict(os.environ, environment, clear=True), runtime[0], runtime[1], runtime[2], \
                 contextlib.redirect_stdout(output):
             self.assertEqual(cli.main(["--version"]), 0)
-        self.assertEqual(output.getvalue(), "qbox 0.1.1\n")
+        self.assertEqual(output.getvalue(), "qbox 0.1.2\n")
 
     def test_offline_rejects_marker_that_does_not_match_manifest(self):
         cli = importlib.import_module("qbox.cli")

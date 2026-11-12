@@ -149,6 +149,8 @@ test_md_writer_uses_only_explicit_paths() {
         'number of atoms/cell = 2' \
         'Entering Dynamics: iteration = 7' \
         'time = 0.250 ps' \
+        'CELL_PARAMETERS (angstrom)' \
+        '10 0 0' '1 8 0' '0 2 6' \
         'ATOMIC_POSITIONS (crystal)' \
         'H 0.1 0.2 0.3' \
         'O 0.4 0.5 0.6' >"$md_output"
@@ -160,8 +162,18 @@ test_md_writer_uses_only_explicit_paths() {
     contents="$(cat "$xyz_output")"
     assert_contains "$contents" 'Step 0, QE iteration = 7, time = 0.250 ps, ATOMIC_POSITIONS unit = crystal' \
         'MD frame metadata changed' || return 1
-    assert_contains "$contents" 'H        0.10000000       0.20000000       0.30000000' \
-        'MD coordinates were not written from the requested file' || return 1
+    "$QBOX_PYTHON" - "$xyz_output" <<'PY_COORDINATES' || return 1
+import sys
+from pathlib import Path
+lines = Path(sys.argv[1]).read_text().splitlines()
+assert len(lines) == 4 and lines[0] == '2'
+assert 'XYZ unit = angstrom' in lines[1]
+# Hand-derived fractional-to-Cartesian coordinates in the supplied skew cell.
+for row, label, expected in zip(lines[2:], ['H', 'O'], [(1.2, 2.2, 1.8), (4.5, 5.2, 3.6)]):
+    fields = row.split()
+    assert len(fields) == 4 and fields[0] == label
+    assert all(abs(float(value)-want) < 1e-10 for value, want in zip(fields[1:], expected))
+PY_COORDINATES
     [ ! -e "$sandbox/unrelated-prefix.xyz" ] || fail 'MD writer derived output from a global prefix'
 }
 

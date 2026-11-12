@@ -101,20 +101,12 @@ test_deferred_writer_guards_have_expected_structure() {
     source_qbox || return 1
     local source
     source="$(declare -f qe_write_pw_structure)"
-    assert_contains "$source" 'for ((i=1; i<=$ntyp; i++))' \
-        'PW structure species scan is missing' || return 1
-    assert_eq 1 "$(printf '%s\n' "$source" | rg -F -c 'for ((j=1; j<=86; j++))')" \
-        'PW structure element lookup loop count is incorrect' || return 1
-    assert_contains "$source" 'for ((j=1; j<=86; j++))' \
-        'PW structure element lookup guard is missing' || return 1
-    assert_contains "$source" 'if [ "${atmtype[$i]}" == "${atm[$j]}" ]; then' \
-        'PW structure symbol match is missing' || return 1
-    assert_contains "$source" 'atmindex=$j' \
-        'PW structure index assignment is missing' || return 1
-    assert_contains "$source" 'atmmass[$atmindex]' \
-        'PW structure mass lookup is missing' || return 1
-    assert_contains "$source" 'pseudo_file_by_lib "$pseudolib" "$atmindex"' \
-        'PW structure pseudopotential lookup is missing'
+    assert_contains "$source" 'QE_VALIDATED_SPECIES_MASS[$i]'         'PW writer must use validated masses' || return 1
+    assert_contains "$source" 'QE_VALIDATED_SPECIES_PSEUDO[$i]'         'PW writer must use validated pseudopotentials' || return 1
+    assert_not_contains "$source" 'atmindex'         'PW writer must not reuse ambient species indices' || return 1
+    source="$(declare -f qe_generate_pw_input)"
+    assert_contains "$source" 'qe_validate_selected_species "$pseudolib"'         'PW publication must validate selected species first'
+
 }
 
 run_test 'syntax and removed legacy patterns' test_syntax_and_removed_patterns
