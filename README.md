@@ -6,6 +6,8 @@ qbox is a command-line toolkit for preparing, running, and post-processing
 Quantum ESPRESSO workflows. It supports common SCF, relaxation, NSCF, band,
 PDOS, phonon, molecular-dynamics, and convergence-scan tasks.
 
+See the [0.1.6 release notes](docs/releases/0.1.6.md) for resource information in MPI input panels.
+
 See the [0.1.5 release notes](docs/releases/0.1.5.md) for in-panel calculation prefixes and parameter entry.
 
 See the [0.1.4 release notes](docs/releases/0.1.4.md) for terminal navigation and numeric shortcuts.
@@ -77,7 +79,7 @@ Maintainers can build the wheel and unified installer with:
 
 ```bash
 python -m pip wheel --no-deps . -w dist/lightweight
-python tools/build-lightweight-installer.py --wheel dist/lightweight/qbox-0.1.5-py3-none-any.whl --output dist/lightweight
+python tools/build-lightweight-installer.py --wheel dist/lightweight/qbox-0.1.6-py3-none-any.whl --output dist/lightweight
 ```
 
 The builder reads the version from wheel metadata and emits a deterministic
@@ -119,8 +121,9 @@ singleton processes. A captured version is checked normally; if neither probe
 returns one, qbox stops the calculation while preserving the current environment.
 
 Automatic calculations confirm the QE environment first (selecting a CPU/GPU
-module when loading is needed), then ask for parallelism. Before those prompts,
-CPU mode shows the online physical core count without counting SMT siblings twice,
+module when loading is needed), then ask for parallelism. Each MPI process-count panel
+shows the same resource snapshot for the current workflow. Text mode prints it
+once before the prompts. CPU mode shows the online physical core count without counting SMT siblings twice,
 plus estimated idle physical cores from a 0.25-second sample. The estimate uses
 each core's busiest logical CPU, sums its remaining capacity, and rounds down.
 GPU mode instead shows only the machine's GPU count and idle GPU count, using a
@@ -352,7 +355,7 @@ QBOX_PYTHON=/path/to/python3 bash tests/run.sh
 
 Tests cover file outputs, menus, dispatch, failure propagation, cleanup and Python
 module behavior using fixtures; they do not launch production QE calculations.
-After building a wheel, run `python tools/verify-wheel.py dist/qbox-0.1.5-py3-none-any.whl`
+After building a wheel, run `python tools/verify-wheel.py dist/qbox-0.1.6-py3-none-any.whl`
 with the analysis dependencies available to check an isolated local installation.
 
 ## Citation

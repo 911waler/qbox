@@ -289,9 +289,10 @@ function run_qe_unfold_calculation (){
 	scf_input="${calc_prefix}.scf.in"
 	bands_input="${calc_prefix}.bands.in"
 	qe_ensure_runtime_for mpirun pw.x unfold.x || return 1
-	qe_report_compute_resources
-	pw_threads=`qe_prompt_positive_int_default ' 请输入 SCF/bands 的 MPI 进程数，直接回车使用 16。' 16` || return $?
-	unfold_threads=`qe_prompt_positive_int_default ' 请输入 unfold.x 的 MPI 进程数，直接回车使用 16。' 16` || return $?
+	local mpi_resources
+	mpi_resources="$(qe_mpi_resource_context)"
+	pw_threads=`qe_prompt_positive_int_default ' 请输入 SCF/bands 的 MPI 进程数，直接回车使用 16。' 16 "$mpi_resources"` || return $?
+	unfold_threads=`qe_prompt_positive_int_default ' 请输入 unfold.x 的 MPI 进程数，直接回车使用 16。' 16 "$mpi_resources"` || return $?
 	(
 		cd "$output_dir" || exit 1
 		set -o pipefail

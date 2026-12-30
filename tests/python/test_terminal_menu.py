@@ -122,6 +122,22 @@ class MenuTests(unittest.TestCase):
                 self.assertIsNone(menu.press(key))
             self.assertEqual(menu.press("\r"), code + "\tquartz")
 
+    def test_resource_lines_fit_small_terminals_and_remain_after_errors(self):
+        report = "当前机器物理核心总数：128\n估算空闲物理核心数：0"
+        field = Field("请输入 pw.x 使用的 MPI 进程数 N1。", "", "positive", report)
+        for height in (6, 7, 10, 24):
+            lines = field.lines(40, height)
+            self.assertLessEqual(len(lines), height)
+            self.assertIn("focus", dict(lines))
+            for label in report.splitlines():
+                self.assertIn(label, "".join(text for _, text in lines))
+        field.press("0")
+        field.press("\r")
+        shown = "".join(text for _, text in field.lines(80, 24))
+        self.assertIn("请输入正整数", shown)
+        self.assertIn("估算空闲物理核心数：0", shown)
+        self.assertNotIn("物理核心", "".join(t for _, t in Field("K 点加密倍数", "3", "positive").lines(80, 24)))
+
     def test_small_terminal_scrolls_with_the_selection(self):
         menu = Menu()
         menu.press("end")
@@ -230,6 +246,59 @@ class TerminalTests(unittest.TestCase):
         os.write(self.master, b"0\r")
         self.finish()
         self.assertNotIn("unused", (self.root / "epsilon.in").read_text())
+
+    def test_band_mpi_fields_show_one_resource_sample_in_both_panels(self):
+        script = """
+            source "$1"
+            touch sample.scf.in
+            mkdir BAND
+            touch BAND/sample.bands.in BAND/bands.in
+            qe_ensure_band_inputs() { :; }
+            qe_ask_recalculate_band_completed() { echo no; }
+            qe_ensure_runtime_for() { :; }
+            qe_report_compute_resources() {
+                echo sampled >> samples
+                echo ' 当前机器物理核心总数：128' >&2
+                echo ' 估算空闲物理核心数：126' >&2
+            }
+            qe_main 13 sample.scf.in
+        """
+        self.launch("bash", "-c", script, "test", ROOT / "qbox")
+        self.expect("计算文件前缀")
+        os.write(self.master, b"\r")
+        for index in (1, 2):
+            self.expect("\x1b[?1049h")
+            panel = self.expect("Enter 确认")
+            for text in (f"MPI 进程数 N{index}", "当前机器物理核心总数：128", "估算空闲物理核心数：126"):
+                self.assertIn(text.encode(), panel)
+            os.write(self.master, b"8\r" if index == 1 else b"\x1b")
+        self.finish()
+        self.assertEqual((self.root / "samples").read_text().splitlines(), ["sampled"])
+
+    def test_fatband_mpi_gpu_report_and_default(self):
+        script = """
+            source "$1"
+            touch sample.scf.in
+            qe_ensure_runtime_for() { :; }
+            qe_report_compute_resources() {
+                echo ' 当前机器 GPU 数量：4' >&2
+                echo ' 空闲 GPU 数量：未知' >&2
+            }
+            qe_main 41 sample.scf.in
+        """
+        self.launch("bash", "-c", script, "test", ROOT / "qbox")
+        self.expect("自旋轨道耦合")
+        os.write(self.master, b"1\r")
+        self.expect("\x1b[?1049h")
+        panel = self.expect("Enter 确认")
+        self.assertIn("当前机器 GPU 数量：4".encode(), panel)
+        self.assertIn("空闲 GPU 数量：未知".encode(), panel)
+        self.assertNotIn("物理核心".encode(), panel)
+        os.write(self.master, b"\r")
+        self.expect("同时计算均匀网格 PDOS")
+        os.write(self.master, b"q")
+        self.finish()
+        self.assertFalse((self.root / "FATBAND").exists())
 
     def test_integer_editor_validates_and_returns_only_answer(self):
         script = """

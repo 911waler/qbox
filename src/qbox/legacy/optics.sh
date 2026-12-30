@@ -779,18 +779,19 @@ function run_qe_epsilon_calculation (){
 			echo ' 错误：QE 运行环境未通过检查，已停止光学计算。'
 			return 1
 		}
-		qe_report_compute_resources
+		local mpi_resources
+		mpi_resources="$(qe_mpi_resource_context)"
 		recommended_scf_threads=`qe_recommend_pw_threads "$calc_prefix" "scf"`
 		recommended_nscf_threads=`qe_recommend_pw_threads "$calc_prefix" "nscf"`
 		atom_count=`qe_estimate_atom_count "$calc_prefix"`
 		if [ -n "$atom_count" ]; then
-			scf_threads=`qe_prompt_positive_int_default " optical SCF pw.x MPI 进程数 N1 [原子数 ${atom_count}，回车 ${recommended_scf_threads}]：" "$recommended_scf_threads"` || return $?
-			nscf_threads=`qe_prompt_positive_int_default " optical NSCF pw.x MPI 进程数 N2 [原子数 ${atom_count}，回车 ${recommended_nscf_threads}]：" "$recommended_nscf_threads"` || return $?
+			scf_threads=`qe_prompt_positive_int_default " optical SCF pw.x MPI 进程数 N1 [原子数 ${atom_count}，回车 ${recommended_scf_threads}]：" "$recommended_scf_threads" "$mpi_resources"` || return $?
+			nscf_threads=`qe_prompt_positive_int_default " optical NSCF pw.x MPI 进程数 N2 [原子数 ${atom_count}，回车 ${recommended_nscf_threads}]：" "$recommended_nscf_threads" "$mpi_resources"` || return $?
 		else
-			scf_threads=`qe_prompt_positive_int_default " optical SCF pw.x MPI 进程数 N1 [回车 ${recommended_scf_threads}]：" "$recommended_scf_threads"` || return $?
-			nscf_threads=`qe_prompt_positive_int_default " optical NSCF pw.x MPI 进程数 N2 [回车 ${recommended_nscf_threads}]：" "$recommended_nscf_threads"` || return $?
+			scf_threads=`qe_prompt_positive_int_default " optical SCF pw.x MPI 进程数 N1 [回车 ${recommended_scf_threads}]：" "$recommended_scf_threads" "$mpi_resources"` || return $?
+			nscf_threads=`qe_prompt_positive_int_default " optical NSCF pw.x MPI 进程数 N2 [回车 ${recommended_nscf_threads}]：" "$recommended_nscf_threads" "$mpi_resources"` || return $?
 		fi
-		epsilon_threads=`qe_prompt_positive_int_default ' 请输入 epsilon.x 使用的 MPI 进程数 N3。直接回车使用 16。' '16'` || return $?
+		epsilon_threads=`qe_prompt_positive_int_default ' 请输入 epsilon.x 使用的 MPI 进程数 N3。直接回车使用 16。' '16' "$mpi_resources"` || return $?
 	fi
 
 	echo
@@ -942,16 +943,17 @@ function run_qe_polar_calculation (){
 			echo ' 错误：QE 运行环境未通过检查，已停止极性计算。'
 			return 1
 		}
-		qe_report_compute_resources
+		local mpi_resources
+		mpi_resources="$(qe_mpi_resource_context)"
 		recommended_scf_threads=`qe_recommend_pw_threads "$calc_prefix" "scf"`
 		recommended_polar_threads=`qe_recommend_pw_threads "$calc_prefix" "nscf"`
 		atom_count=`qe_estimate_atom_count "$calc_prefix"`
 		if [ -n "$atom_count" ]; then
-			pw_threads=`qe_prompt_positive_int_default " SCF pw.x MPI 进程数 N1 [原子数 ${atom_count}，回车 ${recommended_scf_threads}]：" "$recommended_scf_threads"` || return $?
-			polar_threads=`qe_prompt_positive_int_default " Berry phase NSCF pw.x MPI 进程数 N2 [原子数 ${atom_count}，回车 ${recommended_polar_threads}]：" "$recommended_polar_threads"` || return $?
+			pw_threads=`qe_prompt_positive_int_default " SCF pw.x MPI 进程数 N1 [原子数 ${atom_count}，回车 ${recommended_scf_threads}]：" "$recommended_scf_threads" "$mpi_resources"` || return $?
+			polar_threads=`qe_prompt_positive_int_default " Berry phase NSCF pw.x MPI 进程数 N2 [原子数 ${atom_count}，回车 ${recommended_polar_threads}]：" "$recommended_polar_threads" "$mpi_resources"` || return $?
 		else
-			pw_threads=`qe_prompt_positive_int_default " SCF pw.x MPI 进程数 N1 [回车 ${recommended_scf_threads}]：" "$recommended_scf_threads"` || return $?
-			polar_threads=`qe_prompt_positive_int_default " Berry phase NSCF pw.x MPI 进程数 N2 [回车 ${recommended_polar_threads}]：" "$recommended_polar_threads"` || return $?
+			pw_threads=`qe_prompt_positive_int_default " SCF pw.x MPI 进程数 N1 [回车 ${recommended_scf_threads}]：" "$recommended_scf_threads" "$mpi_resources"` || return $?
+			polar_threads=`qe_prompt_positive_int_default " Berry phase NSCF pw.x MPI 进程数 N2 [回车 ${recommended_polar_threads}]：" "$recommended_polar_threads" "$mpi_resources"` || return $?
 		fi
 		echo
 		nppstr=`qe_prompt_positive_int_default ' 请输入 Berry phase 的 nppstr。默认 12。' '12'` || return $?

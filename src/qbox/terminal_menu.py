@@ -240,8 +240,9 @@ class Field:
 
     timeout = 0
 
-    def __init__(self, title, default="", kind="text"):
+    def __init__(self, title, default="", kind="text", context=""):
         self.title = _clean(title).strip()
+        self.context = [_clean(line).strip() for line in context.splitlines() if line.strip()]
         self.default = str(default)
         self.value = self.default
         self.pos = len(self.value)
@@ -312,19 +313,28 @@ class Field:
         width = min(PANEL_WIDTH, max(1, columns - 2))
         caption = self.title
         wrapped = []
-        while caption and len(wrapped) < max(1, rows - 6):
+        # Reserve space for the input and resource lines on short terminals.
+        title_rows = max(1, rows - 4 - len(self.context))
+        while caption and len(wrapped) < title_rows:
             chunk = _fit(caption, max(2, width - 4)).rstrip()
             if not chunk:
                 break
             wrapped.append(("accent", _fit("  " + chunk, width)))
             caption = caption[len(chunk):].lstrip()
         lines = [("bar", _fit("  qbox   参数输入", width)), *wrapped]
-        if rows >= 10:
+        controls = self.controls(width)
+        if self.context:
+            if rows < len(lines) + len(self.context) + len(controls) and not self.error:
+                controls.pop(1)
+            space = max(0, rows - len(lines) - len(controls))
+            for text in self.context[:space]:
+                lines.append(("", _fit("  " + text, width)))
+        if rows >= 10 and len(lines) + len(controls) < rows:
             lines.append(("", ""))
-        return (lines + self.controls(width))[:rows]
+        return (lines + controls)[:rows]
 
     def detail(self):
-        return self.title + "  " + _clean(self.value)
+        return "\r\n  ".join([self.title + "  " + _clean(self.value), *self.context])
 
 
 class TaskMenu(Menu):

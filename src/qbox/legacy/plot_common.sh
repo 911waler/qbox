@@ -120,7 +120,7 @@ function qe_prompt_positive_int (){
 	local prompt value
 	prompt="$1"
 	if qe_use_terminal_menu; then
-		qbox_python -m qbox.terminal_menu --field "$prompt" '' positive
+		qbox_python -m qbox.terminal_menu --field "$prompt" '' positive "${2-}"
 		return $?
 	fi
 	while true; do
@@ -190,7 +190,7 @@ function qe_prompt_positive_int_default (){
 	prompt="$1"
 	default_value="$2"
 	if qe_use_terminal_menu; then
-		qbox_python -m qbox.terminal_menu --field "$prompt" "$default_value" positive
+		qbox_python -m qbox.terminal_menu --field "$prompt" "$default_value" positive "${3-}"
 		return $?
 	fi
 	while true; do
@@ -373,6 +373,16 @@ function qe_report_compute_resources (){
 		}
 	else
 		qe_report_cpu_resources
+	fi
+}
+
+# Take one snapshot per workflow. In text mode the report stays on stderr.
+# In a panel, pass it to each MPI field separately from the numeric answer.
+function qe_mpi_resource_context (){
+	if qe_use_terminal_menu; then
+		qe_report_compute_resources 2>&1
+	else
+		qe_report_compute_resources
 	fi
 }
 

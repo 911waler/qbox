@@ -210,7 +210,7 @@ def inside():
             run_as(user, [python, '-c', 'from pathlib import Path; import sys; Path(sys.argv[1]).write_text(sys.argv[2])', str(work / 'input with spaces.cif'), CIF])
             require('--task' in run_as(user, [str(entry), '--help'], cwd=work).stdout, "Acceptance check failed: '--task' in run_as(user, [str(entry), '--help'], cwd=work).stdout")
             require('cif-to-vasp' in run_as(user, [str(entry), '--list'], cwd=work).stdout, "Acceptance check failed: 'cif-to-vasp' in run_as(user, [str(entry), '--list'], cwd=work).stdout")
-            require(run_as(user, [str(entry), '--version'], cwd=work).stdout.strip() == 'qbox 0.1.5', "Acceptance check failed: run_as(user, [str(entry), '--version'], cwd=work).stdout.strip() == 'qbox 0.1.5'")
+            require(run_as(user, [str(entry), '--version'], cwd=work).stdout.strip() == 'qbox 0.1.6', "Acceptance check failed: run_as(user, [str(entry), '--version'], cwd=work).stdout.strip() == 'qbox 0.1.6'")
             run_as(user, [str(entry), '--task', 'cif-to-vasp', 'input with spaces.cif'], cwd=work)
             converted = work / 'input with spaces.vasp'
             require(converted.stat().st_size and 'Si' in converted.read_text(), "Acceptance check failed: converted.stat().st_size and 'Si' in converted.read_text()")

@@ -44,9 +44,9 @@ Ubuntu 20.04 默认 Python 3.8 和部分 Rocky 默认旧 Python 不满足要求�
 在可信来源的归档及 `.sha256` 所在目录执行（替换实际版本）：
 
 ```bash
-sha256sum -c qbox-0.1.5-linux-installer.tar.gz.sha256
-tar -xzf qbox-0.1.5-linux-installer.tar.gz
-cd qbox-0.1.5-linux-installer
+sha256sum -c qbox-0.1.6-linux-installer.tar.gz.sha256
+tar -xzf qbox-0.1.6-linux-installer.tar.gz
+cd qbox-0.1.6-linux-installer
 bash install.sh --help
 
 # 普通账号：默认 $HOME/.local/share/qbox/bin/qbox
@@ -144,7 +144,7 @@ qbox --list
 独立 wheel / sdist 继续提供。在已有 Python 3.10+ 环境中，安装实际下载的本地 wheel：
 
 ```bash
-python -m pip install './qbox-0.1.5-py3-none-any.whl[analysis,structure]'
+python -m pip install './qbox-0.1.6-py3-none-any.whl[analysis,structure]'
 python -m qbox.install --bin-dir "$HOME/.local/bin"
 ```
 
@@ -188,7 +188,7 @@ test -x "$QBOX_MULTIWFN_HOME/Multiwfn"
 python -m pip install build
 python -m build --outdir dist/lightweight
 python tools/build-lightweight-installer.py \
-  --wheel dist/lightweight/qbox-0.1.5-py3-none-any.whl \
+  --wheel dist/lightweight/qbox-0.1.6-py3-none-any.whl \
   --output dist/lightweight
 ```
 
