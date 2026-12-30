@@ -2,13 +2,14 @@
 # Internal compatibility module; source via legacy/load.sh.
 
 function qe_cluster_menu (){
+    qe_rows=()
     echo
-    echo '==================== 团簇/分子 ATOMIC_VELOCITIES 生成 =================='
-    echo "  0) 立即生成 ATOMICs_VELOCITIES 文件"
-    echo "  1) 设置总动能，当前值：${cv_energy} eV"
-    echo "  2) 设置速度方向，当前值：${cv_direction}"
-    echo "  3) 返回"
-    echo '==========================================================================='
+    qe_use_terminal_menu || echo '==================== 团簇/分子 ATOMIC_VELOCITIES 生成 =================='
+    qe_menu_row "  0) 立即生成 ATOMICs_VELOCITIES 文件"
+    qe_menu_row "  1) 设置总动能，当前值：${cv_energy} eV"
+    qe_menu_row "  2) 设置速度方向，当前值：${cv_direction}"
+    qe_menu_row "  3) 返回"
+    qe_use_terminal_menu || echo '==========================================================================='
 }
 
 function qe_element_mass_from_symbol (){
@@ -153,6 +154,7 @@ function qe_cluster_generate_velocities (){
     rm -f "$symbols_file"
 }
 function cluster_velocities (){
+    local -a qe_rows=()
 local cluster_velocity_status=0
 
 if [ -z "$fname1" ]; then
@@ -186,7 +188,11 @@ cv_direction='0 0 -1'
 
 while true; do
     qe_cluster_menu
-    qe_read_choice cluster_velocities_arg '0 1 2 3' '请输入有效的功能编号...' || return 1
+    if qe_use_terminal_menu; then
+        qe_read_page cluster_velocities_arg "团簇或分子   ATOMIC_VELOCITIES" 3 || return $?
+    else
+        qe_read_choice cluster_velocities_arg '0 1 2 3' '请输入有效的功能编号...' || return 1
+    fi
 
     case $cluster_velocities_arg in
         "0") qe_with_temp_dir qe_cluster_generate_velocities "$PWD" cluster-velocities
@@ -210,7 +216,9 @@ while true; do
                 echo ' 无效方向。请输入三个数字，并避免零向量。'
             fi
             ;;
-        "3") return;;
+        "3")
+            if qe_use_terminal_menu; then qe_request_main_menu; fi
+            return 0 ;;
     esac
 done
 return "$cluster_velocity_status"

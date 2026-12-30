@@ -759,14 +759,13 @@ function md2cif_extract_target (){
 function md2cif_read_mode (){
 	local md_mode
 	echo
-	echo ' 请选择 MD 结构提取方式：'
-	echo '  1) 按 MD 步数 / iteration 提取'
-	echo '  2) 按时间提取，单位 ps'
-	read md_mode
+	qe_menu_read md_mode '选择 MD 结构提取方式' '' '' \
+		'  1) 按 MD 步数 / iteration 提取' \
+		'  2) 按时间提取，单位 ps' || return $?
 	while [ "$md_mode" != "1" ] && [ "$md_mode" != "2" ]
 	do
 		echo "请输入 1 或 2。"
-		read md_mode
+		read -r md_mode || return 1
 	done
 	md2cif_selected_mode="$md_mode"
 }
@@ -789,17 +788,16 @@ function md2cif (){
 
 	local md_scope md_mode md_target md_start md_end md_interval md_current md2cif_selected_mode
 	echo
-	echo ' 请选择 MD CIF 提取范围：'
-	echo '  1) 提取单个时间点/步数'
-	echo '  2) 连续提取多个时间点/步数'
-	read md_scope
+	qe_menu_read md_scope '选择 MD CIF 提取范围' '' '' \
+		'  1) 提取单个时间点/步数' \
+		'  2) 连续提取多个时间点/步数' || return $?
 	while [ "$md_scope" != "1" ] && [ "$md_scope" != "2" ]
 	do
 		echo "请输入 1 或 2。"
-		read md_scope
+		read -r md_scope || return 1
 	done
 
-	md2cif_read_mode
+	md2cif_read_mode || return $?
 	md_mode="$md2cif_selected_mode"
 
 	if [ "$md_scope" == "1" ]; then
@@ -873,14 +871,13 @@ function md2cif (){
 function relax2cif_menu (){
 	local cif_mode relax_input cif_output default_output stage_dir context_file gjf_file status cleanup_status
 	echo
-	echo ' 请选择 CIF 提取模式：'
-	echo '  1) 提取 (vc)relax 最终/最后一个结构'
-	echo '  2) 按 MD 步数或 ps 时间提取分子动力学结构'
-	read cif_mode
+	qe_menu_read cif_mode '选择 CIF 提取模式' '' '' \
+		'  1) 提取 (vc)relax 最终/最后一个结构' \
+		'  2) 按 MD 步数或 ps 时间提取分子动力学结构' || return $?
 	while [ "$cif_mode" != "1" ] && [ "$cif_mode" != "2" ]
 	do
 		echo "请输入 1 或 2。"
-		read cif_mode
+		read -r cif_mode || return 1
 	done
 
 	if [ "$cif_mode" == "1" ]; then

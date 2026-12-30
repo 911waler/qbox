@@ -7,7 +7,7 @@ echo
  
 PS3=''
 hpin_array=("只计算一种元素的 U" "计算两种元素的 U" "返回")
-select ihpin in "${hpin_array[@]}"; do
+while qe_select_label ihpin 'hp.x 计算元素数量' 3 "${hpin_array[@]}"; do
 	case $ihpin in 
 		"只计算一种元素的 U")
 			: > hp.in
@@ -102,21 +102,18 @@ function epsilonin (){
 
 	while true; do
 		echo
-		echo '=========================== epsilon.x 输入文件设置 ==========================='
-		echo ' 0) 生成 epsilon.in'
-		echo " 1) 计算文件前缀：${calc_prefix}"
-		echo " 2) outdir：${outdir}"
-		echo " 3) 展宽函数 smeartype：${smeartype}"
-		echo " 4) 带间跃迁展宽 intersmear：${intersmear} eV"
-		echo " 5) 带内展宽 intrasmear：${intrasmear} eV"
-		echo " 6) 能量范围：${wmin} 到 ${wmax} eV"
-		echo " 7) 能量网格点数 nw：${nw}"
-		echo " 8) 能带范围：nbndmin=${nbndmin}, nbndmax=${nbndmax}"
-		echo " 9) 虚部刚性平移 shift：${shift} eV"
-		echo ' 10) 返回'
-		echo '========================================================================'
-		echo ' 请输入要修改/执行的编号。'
-		read -r choice || return 1
+		qe_menu_read choice 'epsilon.x 输入文件设置' 10 0 \
+			' 0) 生成 epsilon.in' \
+			" 1) 计算文件前缀：${calc_prefix}" \
+			" 2) outdir：${outdir}" \
+			" 3) 展宽函数 smeartype：${smeartype}" \
+			" 4) 带间跃迁展宽 intersmear：${intersmear} eV" \
+			" 5) 带内展宽 intrasmear：${intrasmear} eV" \
+			" 6) 能量范围：${wmin} 到 ${wmax} eV" \
+			" 7) 能量网格点数 nw：${nw}" \
+			" 8) 能带范围：nbndmin=${nbndmin}, nbndmax=${nbndmax}" \
+			" 9) 虚部刚性平移 shift：${shift} eV" \
+			' 10) 返回' || return $?
 		case "$choice" in
 			"0")
 				{
@@ -153,8 +150,13 @@ function epsilonin (){
 				[ -n "$value" ] && outdir="$value"
 				;;
 			"3")
-				echo ' 请选择 smeartype：1) gauss  2) lorentz'
-                qe_read_choice value '1 2 gauss Gauss lorentz Lorentz' ' 请输入有效选项 1) gauss 或 2) lorentz。' || return 1
+				if qe_use_terminal_menu; then
+					qe_menu_shortcuts='g=1 l=2' qe_terminal_pick value '展宽函数 smeartype' 0 '' \
+						'1) gauss' '2) lorentz' '0) 返回' || return $?
+				else
+					echo ' 请选择 smeartype：1) gauss  2) lorentz'
+					qe_read_choice value '1 2 gauss Gauss lorentz Lorentz' ' 请输入有效选项 1) gauss 或 2) lorentz。' || return 1
+				fi
                 case "$value" in
                     2|lorentz|Lorentz) smeartype="lorentz" ;;
                     1|gauss|Gauss) smeartype="gauss" ;;
@@ -201,6 +203,7 @@ function epsilonin (){
 				if echo "$value" | awk '$1 ~ /^[-+]?[0-9]*\.?[0-9]+$/ {exit 0} {exit 1}'; then shift="$value"; fi
 				;;
 			"10")
+				if qe_use_terminal_menu; then qe_request_main_menu; fi
 				return 0
 				;;
 			*)
@@ -246,7 +249,7 @@ fi
 echo
 PS3=''
 dosin_array=("非金属/有带隙掺杂体系" "金属/费米面穿过能带掺杂体系" "返回")
-select idosin in "${dosin_array[@]}"; do 
+while qe_select_label idosin 'dos.x 体系类型' 3 "${dosin_array[@]}"; do
 	case $idosin in 
 		"非金属/有带隙掺杂体系")
 			qe_write_dos_input "tetrahedra"
@@ -474,27 +477,18 @@ function qe_generate_ldos_input (){
 		fi
 
 		echo
-		echo '=========================== LDOS 输入文件设置 ==========================='
-		echo " 0) 生成 ldos.in"
-		echo " 1) 生成位置：$([ "$gen_mode" == "ldosdir" ] && echo "LDOS/ldos.in" || echo "./ldos.in")"
-		echo " 2) 计算文件前缀：${calc_prefix:-未设置}"
-		[ -z "$identity_error" ] || echo " 错误：${identity_error}"
-		echo " 3) outdir：${outdir}"
-		echo " 4) LDOS 分层方向：${axis}"
-		echo " 5) det：${det:-未设置}"
-		echo " 6) 能量范围：Fermi ± ${width} eV"
-		echo " 7) DeltaE：${delta_label} (${deltae} eV)"
-		echo " 8) 输出 box 可视化文件：$([ "$plotboxes" == ".true." ] && echo "是" || echo "否")"
-		echo ' 9) 返回'
-		echo '========================================================================'
-		if echo "$QE_LDOS_AUTO_GENERATE_TIMEOUT" | awk '$1 ~ /^[0-9]+$/ && $1 > 0 {exit 0} {exit 1}'; then
-			echo " 请输入要修改/执行的编号。${QE_LDOS_AUTO_GENERATE_TIMEOUT} 秒内无输入将使用当前默认设置生成 ldos.in。"
-            QBOX_INPUT_MENU_TIMEOUT="$QE_LDOS_AUTO_GENERATE_TIMEOUT" qe_read_choice_with_timeout choice 0 || return 1
-			QE_LDOS_AUTO_GENERATE_TIMEOUT=""
-		else
-			echo ' 请输入要修改/执行的编号。'
-			read -r choice || return 1
-		fi
+		qe_menu_timeout="${QE_LDOS_AUTO_GENERATE_TIMEOUT:-}" qe_menu_read choice "LDOS 输入文件设置${identity_error:+   $identity_error}" 9 0 \
+			" 0) 生成 ldos.in" \
+			" 1) 生成位置：$([ "$gen_mode" == "ldosdir" ] && echo "LDOS/ldos.in" || echo "./ldos.in")" \
+			" 2) 计算文件前缀：${calc_prefix:-未设置}" \
+			" 3) outdir：${outdir}" \
+			" 4) LDOS 分层方向：${axis}" \
+			" 5) det：${det:-未设置}" \
+			" 6) 能量范围：Fermi ± ${width} eV" \
+			" 7) DeltaE：${delta_label} (${deltae} eV)" \
+			" 8) 输出 box 可视化文件：$([ "$plotboxes" == ".true." ] && echo "是" || echo "否")" \
+			' 9) 返回' || return $?
+		QE_LDOS_AUTO_GENERATE_TIMEOUT=""
 		case "$choice" in
 			"0")
 				if [ -n "$identity_error" ]; then
@@ -567,8 +561,14 @@ function qe_generate_ldos_input (){
 					echo " ${run_note}"
 					echo " ldos.in 中 outdir 将使用：${outdir}"
 				fi
-				echo ' 按回车切换生成位置。'
-				read -r value || return 1
+				if qe_use_terminal_menu; then
+					qe_terminal_pick value "LDOS 生成位置（当前 $gen_dir）" 2 1 \
+						'1) 切换当前目录与 LDOS 子目录' '2) 保留原设置' || return $?
+					[ "$value" = 1 ] || continue
+				else
+					echo ' 按回车切换生成位置。'
+					read -r value || return 1
+				fi
 				if [ "$gen_mode" == "ldosdir" ]; then
 					gen_mode="current"
 				else
@@ -604,8 +604,9 @@ function qe_generate_ldos_input (){
 					echo ' 未读取到 FFT 网格，请确认已存在 nscf.out、*nscf.out、scf.out 或 *scf.out。'
 				fi
 				echo " 当前参考输出：${display_reference_path}"
-				echo ' 请选择 LDOS 分层方向：1) x  2) y  3) z'
-				read -r value || return 1
+				qe_menu_shortcuts='x=1 y=2 z=3' qe_menu_read value 'LDOS 分层方向' 0 3 \
+					'1) x' '2) y' '3) z' '0) 返回' || return $?
+				[ "$value" = 0 ] && continue
 				case "$value" in
 					1|x|X) axis="x" ;;
 					2|y|Y) axis="y" ;;
@@ -622,9 +623,13 @@ function qe_generate_ldos_input (){
 					echo " 当前分层方向：${axis}"
 					echo " 当前方向 FFT 网格点数：${axis_grid}"
 					echo " 当前 det：${det}，box 数：${box_count}"
-					echo " 请选择 det：1) ${det_choice1}${det_choice2:+  2) ${det_choice2}}${det_choice3:+  3) ${det_choice3}}"
-					if ! read -r value; then return 1; fi
+					local -a det_rows=("1) $det_choice1")
+					[ -z "$det_choice2" ] || det_rows+=("2) $det_choice2")
+					[ -z "$det_choice3" ] || det_rows+=("3) $det_choice3")
+					qe_menu_read value "det   $axis 方向 FFT 网格 $axis_grid，当前 $det" 0 1 \
+						"${det_rows[@]}" '0) 返回' || return $?
 					case "$value" in
+						0) continue ;;
 						1|"") det="$det_choice1" ;;
 						2) [ -n "$det_choice2" ] && det="$det_choice2" ;;
 						3) [ -n "$det_choice3" ] && det="$det_choice3" ;;
@@ -655,11 +660,12 @@ function qe_generate_ldos_input (){
 			"7")
 				echo
 				echo ' DeltaE 控制能量网格间隔；间隔越小，曲线越细、文件越大、projwfc.x 输出越慢。'
-				echo ' 请选择 DeltaE：'
-				echo '  1) 粗糙 0.02 eV，适合快速预览'
-				echo '  2) 中等 0.01 eV，平衡文件大小和分辨率'
-				echo '  3) 精细 0.005 eV，默认，适合最终出图或细节检查'
-				read -r value || return 1
+				qe_menu_read value 'DeltaE 能量网格间隔' 0 3 \
+					'  1) 粗糙 0.02 eV，适合快速预览' \
+					'  2) 中等 0.01 eV，平衡文件大小和分辨率' \
+					'  3) 精细 0.005 eV，默认，适合最终出图或细节检查' \
+					'  0) 返回' || return $?
+				[ "$value" = 0 ] && continue
 				case "$value" in
 					1) delta_label="粗糙"; deltae="0.02" ;;
 					2) delta_label="中等"; deltae="0.01" ;;
@@ -674,8 +680,14 @@ function qe_generate_ldos_input (){
 				echo '  - box 外部网格点的值为 0.0'
 				echo '  - 可以用 VESTA、XCrySDen 等软件打开，用 0.5 等值面检查 box 是否覆盖了预期空间区域'
 				echo " 当前设置：$([ "$plotboxes" == ".true." ] && echo "开启" || echo "关闭")"
-				echo ' 按回车切换是否输出 box 可视化文件。'
-				read -r value || return 1
+				if qe_use_terminal_menu; then
+					qe_terminal_pick value "切换 box 可视化输出（当前 $plotboxes）" 2 1 \
+						'1) 切换' '2) 保留当前设置' || return $?
+					[ "$value" = 1 ] || continue
+				else
+					echo ' 按回车切换是否输出 box 可视化文件。'
+					read -r value || return 1
+				fi
 				if [ "$plotboxes" == ".true." ]; then
 					plotboxes=".false."
 				else
@@ -683,6 +695,9 @@ function qe_generate_ldos_input (){
 				fi
 				;;
 			"9")
+				if qe_use_terminal_menu && [ "${action_id:-}" = 5 ]; then
+					qe_request_main_menu
+				fi
 				return 0
 				;;
 			*)
@@ -715,10 +730,9 @@ function qe_generate_pdos_input (){
     pdos_fermi_energy="$(qe_read_fermi_energy_from_outputs)"
     echo " * 默认 PDOS 能量范围：${pdos_default_emin} 到 ${pdos_default_emax} eV。"
     [ -z "$pdos_fermi_energy" ] || echo " * 已读取 Fermi level：${pdos_fermi_energy} eV。"
-    echo ' 1) 非金属/有带隙掺杂体系'
-    echo ' 2) 金属/费米面穿过能带掺杂体系'
-    echo ' 3) 返回'
-    qe_read_choice choice '1 2 3' ' 请输入有效编号 1、2 或 3。' || return 1
+    qe_numbered_menu choice 'PDOS 体系类型' ' 请输入有效编号 1、2 或 3。' \
+        '非金属/有带隙掺杂体系' '金属/费米面穿过能带掺杂体系' 返回 || return $?
+    choice="${choice:-3}"
     case "$choice" in
         1) qe_atomic_rewrite pdos.in qe_render_pdos_input tetrahedra ;;
         2) qe_atomic_rewrite pdos.in qe_render_pdos_input smearing ;;
@@ -728,16 +742,9 @@ function qe_generate_pdos_input (){
 
 function projwfcin (){
 echo
-echo ' 请选择 projwfc.x 输入文件类型：'
-echo '  1) PDOS 输入文件'
-echo '  2) LDOS 输入文件'
-echo '  3) 返回'
-read -r projwfc_input_type || return 1
-while [ "$projwfc_input_type" != "1" ] && [ "$projwfc_input_type" != "2" ] && [ "$projwfc_input_type" != "3" ]
-do
-	echo ' 请输入 1、2 或 3。'
-	read -r projwfc_input_type || return 1
-done
+qe_numbered_menu projwfc_input_type '请选择 projwfc.x 输入文件类型：' ' 请输入 1、2 或 3。' \
+    'PDOS 输入文件' 'LDOS 输入文件' 返回 || return $?
+projwfc_input_type="${projwfc_input_type:-3}"
 
 case "$projwfc_input_type" in
 	"1")
@@ -761,7 +768,7 @@ echo '  * 运行命令示例：mpirun -np 6 pp.x -i xxx.pp.in > xxx.pp.out'
 echo
 PS3=''
 ppin_array=("电荷密度" "自旋密度" "ELF" "差分电荷密度" "静电势 ESP" "RDG" "Sign(lambda2)rho" "DORI" "绘制轨道" "STM" "返回")
-select ippin in "${ppin_array[@]}"; do
+while qe_select_label ippin 'pp.x 后处理类型' 11 "${ppin_array[@]}"; do
 	case $ippin in 
 		"电荷密度")
 			: > chgden.pp.in
@@ -974,11 +981,13 @@ done
  
 #--------------------------------- Bands.x module----------------------------------------
 function qe_bandin_menu (){
-	echo " 0) 立即生成 bands.x 输入文件"
-	echo " 1) 设置 lsym，当前：.${bands_lsym}."
-	echo " 2) 返回"
+    qe_rows=()
+	qe_menu_row " 0) 立即生成 bands.x 输入文件"
+	qe_menu_row " 1) 设置 lsym，当前：.${bands_lsym}."
+	qe_menu_row " 2) 返回"
 }
 function bandin (){
+    local -a qe_rows=()
 local bands_lsym bands_arg bands_lsym_choice
 bands_lsym="${QE_BANDIN_DEFAULT_LSYM:-false}"
 case "$bands_lsym" in
@@ -995,13 +1004,13 @@ if [ "$QE_BANDIN_COMPACT" != "1" ]; then
 	echo " * lsym=.true. 会让 bands.x 使用小群对称性分析能带。"
 	echo
 	qe_bandin_menu
-	read -r bands_arg || return 1
+	qe_read_page bands_arg "bands.x   $prefix" 2 || return 1
 	while [ "$bands_arg" != "0" ]; do
 		case "$bands_arg" in
 			1)
 				PS3=''
 				bands_lsym_array=("保持 lsym=.false.（推荐用于常规能带路径）" "开启 lsym=.true.（对称性分析）")
-				select bands_lsym_choice in "${bands_lsym_array[@]}"; do
+				while qe_select_label bands_lsym_choice 'bands.x 对称性分析' '' "${bands_lsym_array[@]}"; do
 					case $bands_lsym_choice in
 						"保持 lsym=.false."*) bands_lsym='false'; break ;;
 						"开启 lsym=.true."*) bands_lsym='true'; break ;;
@@ -1010,6 +1019,10 @@ if [ "$QE_BANDIN_COMPACT" != "1" ]; then
 				done
 				;;
 			2)
+				if qe_use_terminal_menu && [ "${action_id:-}" = 7 ]; then
+					qe_request_main_menu
+					return 0
+				fi
 				return 1
 				;;
 			*)
@@ -1017,7 +1030,7 @@ if [ "$QE_BANDIN_COMPACT" != "1" ]; then
 				;;
 		esac
 		qe_bandin_menu
-		read -r bands_arg || return 1
+		qe_read_page bands_arg "bands.x   $prefix" 2 || return 1
 	done
 fi
 

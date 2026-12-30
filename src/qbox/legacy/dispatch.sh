@@ -118,13 +118,104 @@ function qe_read_choice (){
 	done
 }
 
+# A redirected stream must keep the historical line-oriented protocol.
+function qe_use_terminal_menu (){
+    [[ -t 0 && "${qe_menu_terminal:-}" != 0 && ( -t 1 || "${qe_menu_terminal:-}" == 1 ) && -t 2 && -n "${TERM:-}" && "$TERM" != dumb && "${QBOX_MENU:-}" != plain ]]
+}
+
+# Each parameter page builds its rows in the scope of the calling workflow.
+function qe_menu_row (){
+    qe_rows+=("$1")
+    if ! qe_use_terminal_menu; then printf '%s\n' "$1"; fi
+}
+
+function qe_read_page (){
+    if qe_use_terminal_menu; then
+        qe_menu_timeout="${QBOX_INPUT_MENU_TIMEOUT:-}" qe_terminal_pick "$1" "$2" "$3" 0 "${qe_rows[@]}"
+    else
+        qe_read_choice_with_timeout "$1" 0
+    fi
+}
+
+# Rows carry their original IDs, including 0, gaps, and task-dependent entries.
+# An absent back ID cancels the calling operation without choosing a default.
+function qe_terminal_pick (){
+    local dest="$1" title="$2" back="$3" initial="$4" picked
+    [[ "$dest" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || return 2
+    shift 4
+    picked="$(qbox_python -m qbox.terminal_menu --rows "$title" "$back" "$initial" \
+        "${qe_menu_timeout:-}" "${qe_menu_shortcuts:-}" "$@")" || return $?
+    [ -n "$picked" ] || return 125
+    printf -v "$dest" '%s' "$picked"
+}
+
+function qe_menu_read (){
+    local dest="$1" title="$2" back="$3" initial="$4"
+    shift 4
+    if qe_use_terminal_menu; then
+        qe_terminal_pick "$dest" "$title" "$back" "$initial" "$@"
+    else
+        printf '%s\n' "$title" "$@"
+        if [ -n "${qe_menu_timeout:-}" ]; then
+            QBOX_INPUT_MENU_TIMEOUT="$qe_menu_timeout" qe_read_choice_with_timeout "$dest" "$initial"
+        else
+            read -r "$dest"
+        fi
+    fi
+}
+
+# Preserve Bash select's labels and plain-mode input, including errors and EOF.
+function qe_select_label (){
+    local dest="$1" title="$2" back="$3" item index=0 picked_id
+    local -a rows=()
+    shift 3
+    if qe_use_terminal_menu; then
+        for item in "$@"; do
+            index=$((index + 1))
+            rows+=("$index) $item")
+        done
+        qe_terminal_pick picked_id "$title" "$back" '' "${rows[@]}" || return $?
+        item="${!picked_id}"
+    else
+        select item in "$@"; do
+            [ -n "$item" ] && break
+            echo '请输入有效的功能编号...' >&2
+        done
+        [ -n "$item" ] || return 1
+    fi
+    printf -v "$dest" '%s' "$item"
+}
+
+# Numbered choices start at 1. An empty selection means the user cancelled.
+function qe_numbered_menu (){
+    local dest="$1" title="$2" invalid="$3" picked label allowed='' index=0
+    [[ "$dest" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || return 2
+    shift 3
+    if qe_use_terminal_menu; then
+        picked="$(qbox_python -m qbox.terminal_menu "$title" "$@")" || return $?
+    else
+        printf '%s\n' "$title"
+        for label in "$@"; do
+            index=$((index + 1))
+            allowed+=" $index"
+            printf '  %d) %s\n' "$index" "$label"
+        done
+        qe_read_choice picked "$allowed" "$invalid" || return 1
+    fi
+    printf -v "$dest" '%s' "$picked"
+}
+
 function qe_prompt_yes_no (){
 	local output_var="$1" question="$2" no_label="$3" yes_label="$4" selected_choice
-	echo >&2
-	echo "$question" >&2
-	echo "  1) $no_label" >&2
-	echo "  2) $yes_label" >&2
-	qe_read_choice selected_choice '1 2' ' 请输入 1 或 2。' || return 1
+	if qe_use_terminal_menu; then
+		qe_terminal_pick selected_choice "$question" '' 1 "1) $no_label" "2) $yes_label" || return $?
+	else
+		echo >&2
+		echo "$question" >&2
+		echo "  1) $no_label" >&2
+		echo "  2) $yes_label" >&2
+		qe_read_choice selected_choice '1 2' ' 请输入 1 或 2。' || return 1
+	fi
 	if [ "$selected_choice" = 2 ]; then
 		printf -v "$output_var" '%s' yes
 	else
@@ -334,18 +425,28 @@ function qe_dispatch_action (){
 }
 
 function qe_main_loop (){
-	local status
+	local status selection
 	while true; do
 		QE_RETURN_TO_MAIN=0
-		main_menu
-		rmainfunc
+		if qe_use_terminal_menu; then
+			selection="$(qbox_python -m qbox.terminal_menu)" || return $?
+			[ -n "$selection" ] || return 0
+			qe_dispatch_action "$selection"
+		else
+			main_menu
+			rmainfunc
+		fi
 		status=$?
+		# Unnumbered back actions also work through command substitutions.
+		if [ "$status" = 125 ] && qe_use_terminal_menu; then continue; fi
 		[ "${QE_RETURN_TO_MAIN:-0}" = 1 ] || return "$status"
 	done
 }
 
 function qe_main (){
-	local invocation_first invocation_second
+	local invocation_first invocation_second qe_menu_terminal
+	# Some workflows capture a choice with $(...). Keep the entry point's TTY state.
+	if qe_use_terminal_menu; then qe_menu_terminal=1; else qe_menu_terminal=0; fi
 	qe_install_cleanup_traps
 	qe_prepare_invocation "$@" || return 1
 	invocation_first="${QE_INVOCATION_ARG1-}"

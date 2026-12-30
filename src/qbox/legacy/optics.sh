@@ -56,7 +56,7 @@ function plot_qe_epsilon (){
 
 	echo
 	echo ' 该功能绘制已有 epsilon.x 输出，不重新运行 scf/nscf/epsilon.x。'
-	plot_scope=`qe_prompt_plot_data_scope "光吸收/介电函数"`
+	plot_scope=`qe_prompt_plot_data_scope "光吸收/介电函数"` || return $?
 	if [ "$plot_scope" == "calcdir" ]; then
 		epsilon_dir="Epsilon"
 	else
@@ -81,14 +81,15 @@ function plot_qe_epsilon (){
 	fi
 
 	echo
-	echo ' 请选择要绘制的光学量：'
-	echo "  1) 复介电函数 epsilon = epsilon1 + i epsilon2：`qe_epsilon_quantity_description dielectric`"
-	echo "  2) 折射率 n：`qe_epsilon_quantity_description n`"
-	echo "  3) 消光系数 kappa：`qe_epsilon_quantity_description kappa`"
-	echo "  4) 吸收系数 alpha：`qe_epsilon_quantity_description alpha`"
-	echo "  5) 吸收率 A = 1 - exp(-alpha*d)：`qe_epsilon_quantity_description absorptance`"
-	echo "  6) 正入射反射率 R：`qe_epsilon_quantity_description reflectance`"
-	read choice
+	qe_menu_read choice '请选择要绘制的光学量' 0 1 \
+		"  1) 复介电函数 epsilon = epsilon1 + i epsilon2：`qe_epsilon_quantity_description dielectric`" \
+		"  2) 折射率 n：`qe_epsilon_quantity_description n`" \
+		"  3) 消光系数 kappa：`qe_epsilon_quantity_description kappa`" \
+		"  4) 吸收系数 alpha：`qe_epsilon_quantity_description alpha`" \
+		"  5) 吸收率 A = 1 - exp(-alpha*d)：`qe_epsilon_quantity_description absorptance`" \
+		"  6) 正入射反射率 R：`qe_epsilon_quantity_description reflectance`" \
+		'  0) 返回' || return $?
+	[ "$choice" = 0 ] && return 0
 	case "$choice" in
 		1) kind="dielectric"; kind_label="复介电函数" ;;
 		2) kind="n"; kind_label="折射率" ;;
@@ -631,18 +632,16 @@ function qe_epsilon_settings_menu (){
 		if qe_nelec_is_odd_integer "$epsilon_nelec"; then
 			echo " 奇数电子设定已锁定：occupations='smearing'、smearing='marzari-vanderbilt'、degauss=0.002 Ry"
 		fi
-		echo ' 0) 生成/更新 Epsilon 输入文件并继续计算'
-		echo " 1) SCF/NSCF 体系类型：`qe_epsilon_system_label "$epsilon_system_type"`；`qe_epsilon_occupation_label "$epsilon_occ" "$epsilon_smearing" "$epsilon_degauss"`"
-		echo " 2) NSCF K 点加密倍数：${epsilon_kfactor}"
-		echo " 3) nbnd 推荐倍数：number of electrons × ${epsilon_nbnd_factor}"
-		echo " 4) epsilon.x 带间展宽 intersmear：${epsilon_intersmear} eV"
-		echo " 5) epsilon.x 带内展宽 intrasmear：${epsilon_intrasmear} eV"
-		echo " 6) epsilon.x 能量范围：${epsilon_wmin} 到 ${epsilon_wmax} eV"
-		echo " 7) epsilon.x 能量网格点数 nw：${epsilon_nw}"
-		echo ' 8) 返回'
-		echo '========================================================================'
-		echo ' 请输入要修改/执行的编号。'
-		read choice
+		qe_menu_read choice '光吸收 / 介电函数输入文件设置' 8 0 \
+			' 0) 生成/更新 Epsilon 输入文件并继续计算' \
+			" 1) SCF/NSCF 体系类型：`qe_epsilon_system_label "$epsilon_system_type"`；`qe_epsilon_occupation_label "$epsilon_occ" "$epsilon_smearing" "$epsilon_degauss"`" \
+			" 2) NSCF K 点加密倍数：${epsilon_kfactor}" \
+			" 3) nbnd 推荐倍数：number of electrons × ${epsilon_nbnd_factor}" \
+			" 4) epsilon.x 带间展宽 intersmear：${epsilon_intersmear} eV" \
+			" 5) epsilon.x 带内展宽 intrasmear：${epsilon_intrasmear} eV" \
+			" 6) epsilon.x 能量范围：${epsilon_wmin} 到 ${epsilon_wmax} eV" \
+			" 7) epsilon.x 能量网格点数 nw：${epsilon_nw}" \
+			' 8) 返回' || return $?
 		case "$choice" in
 			"0")
 				return 0
@@ -653,13 +652,13 @@ function qe_epsilon_settings_menu (){
 				echo " 当前 occupations 设置：`qe_epsilon_occupation_label "$epsilon_occ" "$epsilon_smearing" "$epsilon_degauss"`"
 				echo ' 更改体系类型将重置 K 点、展宽和能量网格参数。'
 				echo
-				echo ' 请选择体系类型：'
-				echo "  1) 绝缘体：occupations='fixed'，无展宽；推荐 `qe_epsilon_recommendation_summary Insulator`"
-				echo "  2) 半导体：occupations='fixed'，无展宽；推荐 `qe_epsilon_recommendation_summary Semi-conductor`"
-				echo "  3) 导体/金属：occupations='smearing', smearing='gauss', degauss=1.0d-4 Ry；推荐 `qe_epsilon_recommendation_summary Conductor`"
-				echo "  4) 掺杂体系：有带隙，occupations='fixed'，无展宽；推荐 `qe_epsilon_recommendation_summary Doped-gapped`"
-				echo "  5) 掺杂体系：费米面穿过能带，occupations='smearing', smearing='gauss', degauss=1.0d-4 Ry；推荐 `qe_epsilon_recommendation_summary Doped-metallic`"
-				read value
+				qe_menu_read value '更改体系类型将重置 K 点、展宽和能量网格参数' 0 '' \
+					"  1) 绝缘体：occupations='fixed'，无展宽；推荐 `qe_epsilon_recommendation_summary Insulator`" \
+					"  2) 半导体：occupations='fixed'，无展宽；推荐 `qe_epsilon_recommendation_summary Semi-conductor`" \
+					"  3) 导体/金属：occupations='smearing', smearing='gauss', degauss=1.0d-4 Ry；推荐 `qe_epsilon_recommendation_summary Conductor`" \
+					"  4) 掺杂体系：有带隙，occupations='fixed'，无展宽；推荐 `qe_epsilon_recommendation_summary Doped-gapped`" \
+					"  5) 掺杂体系：费米面穿过能带，occupations='smearing', smearing='gauss', degauss=1.0d-4 Ry；推荐 `qe_epsilon_recommendation_summary Doped-metallic`" \
+					'  0) 返回' || return $?
 				case "$value" in
 					1) epsilon_system_type="Insulator"; epsilon_occ="fixed"; epsilon_smearing="gauss"; epsilon_degauss="1.0d-4"; qe_apply_epsilon_system_recommendations ;;
 					2) epsilon_system_type="Semi-conductor"; epsilon_occ="fixed"; epsilon_smearing="gauss"; epsilon_degauss="1.0d-4"; qe_apply_epsilon_system_recommendations ;;

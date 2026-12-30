@@ -6,6 +6,8 @@ qbox is a command-line toolkit for preparing, running, and post-processing
 Quantum ESPRESSO workflows. It supports common SCF, relaxation, NSCF, band,
 PDOS, phonon, molecular-dynamics, and convergence-scan tasks.
 
+See the [0.1.4 release notes](docs/releases/0.1.4.md) for terminal navigation and numeric shortcuts.
+
 See the [0.1.3 release notes](docs/releases/0.1.3.md) for task 41, SOC comparisons, rounded CIF symmetry and oxidation-label compatibility.
 
 See the [0.1.2 repair notes](docs/releases/0.1.2.md) for structure and output validation changes.
@@ -73,7 +75,7 @@ Maintainers can build the wheel and unified installer with:
 
 ```bash
 python -m pip wheel --no-deps . -w dist/lightweight
-python tools/build-lightweight-installer.py --wheel dist/lightweight/qbox-0.1.3-py3-none-any.whl --output dist/lightweight
+python tools/build-lightweight-installer.py --wheel dist/lightweight/qbox-0.1.4-py3-none-any.whl --output dist/lightweight
 ```
 
 The builder reads the version from wheel metadata and emits a deterministic
@@ -153,6 +155,21 @@ Start the interactive workflow menu:
 ```bash
 qbox
 ```
+
+In a terminal, use **Left / Right** to switch categories and **Up / Down** to
+highlight a task. Alternatively, type its original number (such as `41`) from
+any category. Backspace edits the number. Press **Enter** to run the selected
+task or **Esc** / **Q** to quit. The main menu selects one task at a time.
+
+Workflow submenus also accept arrows and the original numbers, including
+nonconsecutive IDs. Press **Esc** or **Q** to cancel or go back. **Tab** shows
+the previous screen and full selection. In the Wannier90 project list, use
+**Space** to toggle items or type a list such as `1 2`. Press **Enter** to confirm.
+A keypress stops an active countdown. Continue typing filenames, process
+counts, grids and other free-form values at their text prompts.
+
+Use `QBOX_MENU=plain qbox` for the original line-oriented menu. Pipes,
+redirection and `TERM=dumb` automatically use text mode.
 
 Run an available workflow action directly:
 
@@ -328,7 +345,7 @@ QBOX_PYTHON=/path/to/python3 bash tests/run.sh
 
 Tests cover file outputs, menus, dispatch, failure propagation, cleanup and Python
 module behavior using fixtures; they do not launch production QE calculations.
-After building a wheel, run `python tools/verify-wheel.py dist/qbox-0.1.3-py3-none-any.whl`
+After building a wheel, run `python tools/verify-wheel.py dist/qbox-0.1.4-py3-none-any.whl`
 with the analysis dependencies available to check an isolated local installation.
 
 ## Citation

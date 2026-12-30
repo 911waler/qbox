@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Install a local wheel in a temporary target and exercise it away from source.
 
-Usage: python tools/verify-wheel.py dist/qbox-0.1.3-py3-none-any.whl
+Usage: python tools/verify-wheel.py dist/qbox-0.1.4-py3-none-any.whl
 Requires pip plus the analysis dependencies in this Python; never runs QE/MPI.
 """
 
@@ -39,7 +39,7 @@ def verify(wheel):
         metadata = next(name for name in names if name.endswith(".dist-info/METADATA"))
         version = BytesParser().parsebytes(archive.read(metadata))["Version"]
         assert not any("__pycache__" in name or name.endswith(".pyc") for name in names)
-        for resource in ("qbox/registry.py", "qbox/legacy/load.sh",
+        for resource in ("qbox/registry.py", "qbox/terminal_menu.py", "qbox/legacy/load.sh",
                          "qbox/legacy/entry.sh", "qbox/bin/qbox",
                          "qbox/bin/qbox-dopant-pdos.py",
                          "qbox/postprocess/effective_mass_vasp.py",

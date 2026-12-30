@@ -35,12 +35,10 @@ function run_qe_fatband_calculation (){
         interactive=1
     fi
     if [ -z "$soc" ] && [ "$interactive" = 1 ]; then
-        echo ' 请选择自旋轨道耦合（SOC）计算模式'
-        echo '  1) 不开启 SOC'
-        echo '  2) 开启 SOC'
-        echo '  3) 关闭和开启 SOC 都计算，自动绘制 Fatband 与 PDOS 组合对比图'
-        qe_read_choice choice '1 2 3' ' 请输入 1、2 或 3。' || return 1
+        qe_numbered_menu choice ' 请选择自旋轨道耦合（SOC）计算模式' ' 请输入 1、2 或 3。' \
+            '不开启 SOC' '开启 SOC' '关闭和开启 SOC 都计算，自动绘制 Fatband 与 PDOS 组合对比图' || return $?
         case "$choice" in
+            '') [ -n "${QE_DIRECT_ACTION:-}" ] || qe_request_main_menu; return 0 ;;
             1) soc=off ;;
             2) soc=on ;;
             3) soc=both ;;
@@ -55,8 +53,11 @@ function run_qe_fatband_calculation (){
     if [ "$soc" = both ]; then
         pdos=1
     elif [ "$interactive" = 1 ] && [ "$pdos" = 0 ]; then
-        echo ' 同时计算均匀网格 PDOS 并绘制组合图？1) 否  2) 是'
-        qe_read_choice pdos '1 2' ' 请输入 1 或 2。' || return 1
+        qe_numbered_menu pdos ' 同时计算均匀网格 PDOS 并绘制组合图？' ' 请输入 1 或 2。' '否' '是' || return $?
+        if [ -z "$pdos" ]; then
+            [ -n "${QE_DIRECT_ACTION:-}" ] || qe_request_main_menu
+            return 0
+        fi
         pdos=$((pdos - 1))
     fi
 

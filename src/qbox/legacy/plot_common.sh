@@ -17,7 +17,7 @@ function plot_qe_band (){
 	local band_input_arg=()
 	local bands_output_arg=()
 
-	plot_scope=`qe_prompt_plot_data_scope "能带图"`
+	plot_scope=`qe_prompt_plot_data_scope "能带图"` || return $?
 	if [ "$plot_scope" == "calcdir" ]; then
 		calc_prefix=`qe_prompt_calc_prefix`
 		bands_file="BAND/bands.dat.gnu"
@@ -38,7 +38,7 @@ function plot_qe_band (){
 		if [ -f "BAND/bands.out" ]; then
 			bands_output_arg=(--bands-output "bands.out")
 		fi
-		zero_reference=`qe_prompt_energy_reference "能带图"`
+		zero_reference=`qe_prompt_energy_reference "能带图"` || return $?
 		output_prefix="${calc_prefix}_band_structure_${zero_reference}"
 		(
 			cd BAND || exit 1
@@ -95,7 +95,7 @@ function plot_qe_band (){
 	fi
 
 	echo
-	zero_reference=`qe_prompt_energy_reference "能带图"`
+	zero_reference=`qe_prompt_energy_reference "能带图"` || return $?
 	zero_arg="--zero-reference ${zero_reference}"
 
 	qe_embedded_plot_band -i "$bands_file" -o "$output_prefix" "${band_input_arg[@]}" "${bands_output_arg[@]}" --zero-reference "$zero_reference"
@@ -105,10 +105,9 @@ function qe_prompt_plot_data_scope (){
 	local context="$1"
 	local choice
 	echo >&2
-	echo " 请选择${context}绘图数据位置：" >&2
-	echo '  1) 当前目录' >&2
-	echo '  2) 按执行计算目录寻找' >&2
-	read -r choice || return 1
+	qe_menu_read choice "请选择${context}绘图数据位置：" '' '' \
+		'  1) 当前目录' \
+		'  2) 按执行计算目录寻找' >&2 || return $?
 	while [ "$choice" != "1" ] && [ "$choice" != "2" ]; do
 		echo ' 请输入 1 或 2。' >&2
 		read -r choice || return 1
@@ -142,26 +141,31 @@ function qe_prompt_energy_reference (){
 	if [ -z "$default_choice" ]; then
 		default_choice="1"
 	fi
-	echo " 请选择${context}的能量零点：" >&2
-	echo '  1) Fermi level 归零' >&2
-	echo '  2) CBM 归零' >&2
-	echo '  3) VBM 归零' >&2
-	echo '  4) 不平移' >&2
-	if echo "$timeout" | awk '$1 ~ /^[0-9]+$/ && $1 > 0 {exit 0} {exit 1}'; then
-		if read -r -t "$timeout" choice; then
-			:
-		else
-			read_status=$?
-			if [ "$read_status" -le 128 ]; then
-				return "$read_status"
-			fi
-			echo >&2
-			echo " 未检测到输入，默认选择 Fermi level 归零。" >&2
-			choice="$default_choice"
-		fi
+	if qe_use_terminal_menu; then
+		qe_menu_timeout="$timeout" qe_terminal_pick choice "${context}的能量零点" '' "$default_choice" \
+			'1) Fermi level 归零' '2) CBM 归零' '3) VBM 归零' '4) 不平移' || return $?
 	else
-		if ! read -r choice; then
-			return 1
+		echo " 请选择${context}的能量零点：" >&2
+		echo '  1) Fermi level 归零' >&2
+		echo '  2) CBM 归零' >&2
+		echo '  3) VBM 归零' >&2
+		echo '  4) 不平移' >&2
+		if echo "$timeout" | awk '$1 ~ /^[0-9]+$/ && $1 > 0 {exit 0} {exit 1}'; then
+			if read -r -t "$timeout" choice; then
+				:
+			else
+				read_status=$?
+				if [ "$read_status" -le 128 ]; then
+					return "$read_status"
+				fi
+				echo >&2
+				echo " 未检测到输入，默认选择 Fermi level 归零。" >&2
+				choice="$default_choice"
+			fi
+		else
+			if ! read -r choice; then
+				return 1
+			fi
 		fi
 	fi
 	while [ "$choice" != "1" ] && [ "$choice" != "2" ] && [ "$choice" != "3" ] && [ "$choice" != "4" ]; do

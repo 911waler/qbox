@@ -4,6 +4,8 @@
 
 qbox 是一个用于准备、运行和后处理 Quantum ESPRESSO 工作流的命令行工具包，支持常见的 SCF、结构弛豫、NSCF、能带、PDOS、声子、分子动力学和收敛性扫描任务。
 
+[0.1.4 更新说明](docs/releases/0.1.4.md) 介绍主菜单与子菜单的方向键选择、原编号输入和多选操作。
+
 [0.1.3 更新说明](docs/releases/0.1.3.md) 包含任务 41 的 SOC 对比功能、CIF 对称性和氧化态标记修复。
 
 ## 安装（推荐）
@@ -63,7 +65,7 @@ python -m qbox.install
 
 ```bash
 python -m pip wheel --no-deps . -w dist/lightweight
-python tools/build-lightweight-installer.py --wheel dist/lightweight/qbox-0.1.3-py3-none-any.whl --output dist/lightweight
+python tools/build-lightweight-installer.py --wheel dist/lightweight/qbox-0.1.4-py3-none-any.whl --output dist/lightweight
 ```
 
 构建器从 wheel 元数据读取版本，输出确定性归档及 `.sha256`；同名已有产物内容不同时拒绝覆盖。
@@ -117,6 +119,17 @@ qbox --help
 ```bash
 qbox
 ```
+
+在交互终端中，主菜单用 **← / →** 切换分类，**↑ / ↓** 移动高亮，按 **Enter** 进入当前任务。
+也可以在任意分类直接输入原编号（例如 `41`）再回车。输入数字只定位，按退格键可修改。
+主菜单一次选择一项，按 **Esc** 或 **Q** 退出。
+
+各工作流的子菜单也支持方向键和原编号，跳号的选项仍沿用原编号。
+按 **Esc** 或 **Q** 取消或返回，按 **Tab** 查看原屏幕和所选项的完整内容。
+Wannier90 计算项目可用 **空格** 勾选多项，也可以输入 `1 2` 等编号列表后回车确认。
+带倒计时的菜单会在按键后停止计时。文件名、进程数、网格和能量范围等参数仍直接输入。
+
+执行 `QBOX_MENU=plain qbox` 可使用传统数字菜单。管道、重定向及 `TERM=dumb` 自动使用文本模式。
 
 直接运行可用的工作流操作：
 
@@ -269,7 +282,7 @@ QBOX_PYTHON=/path/to/python3 bash tests/run.sh
 测试通过固定样例验证输出、菜单、任务分发、失败传播、清理和 Python 模块行为，
 不运行生产 QE 计算。
 构建 wheel 后，可在具备分析依赖的环境中执行
-`python tools/verify-wheel.py dist/qbox-0.1.3-py3-none-any.whl`，验证独立临时目录安装。
+`python tools/verify-wheel.py dist/qbox-0.1.4-py3-none-any.whl`，验证独立临时目录安装。
 
 ## 引用
 

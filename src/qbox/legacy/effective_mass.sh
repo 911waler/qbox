@@ -159,10 +159,9 @@ function calc_qe_effective_mass (){
 	local npts emin_tol tol valley_Ewin jump_tol
 
 	echo
-	echo ' 请选择有效质量数据来源：'
-	echo '  1) 普通 QE bands.x 的 CBM.dat'
-	echo '  2) QE unfold 的 CBM.dat（K 距离已经是 Å^-1）'
-	read data_source
+	qe_menu_read data_source '选择有效质量数据来源' '' '' \
+		'  1) 普通 QE bands.x 的 CBM.dat' \
+		'  2) QE unfold 的 CBM.dat（K 距离已经是 Å^-1）' || return $?
 	case "$data_source" in
 		2)
 			if [ -s "UNFOLD/enk.dat" ] && [ -s "UNFOLD/wnk.dat" ]; then
@@ -182,7 +181,7 @@ function calc_qe_effective_mass (){
 
 	echo
 	echo ' 该流程会自动将 bands.x 的 k 坐标从 2*pi/alat 转换为 Å^-1。'
-	plot_scope=`qe_prompt_plot_data_scope "有效质量"`
+	plot_scope=`qe_prompt_plot_data_scope "有效质量"` || return $?
 	if [ "$plot_scope" == "calcdir" ]; then
 		band_dir="BAND"
 	else
@@ -447,7 +446,13 @@ function run_qe_effective_mass_calculation (){
 
 	echo
 	echo ' EM 输入已准备。立即运行？[y/N]'
-	read run_now
+	if qe_use_terminal_menu; then
+		qe_menu_shortcuts='n=1 y=2' qe_terminal_pick run_now 'EM 输入已准备。立即运行？' 1 1 \
+			'1) 否，保留输入文件' '2) 是，立即运行' || return $?
+		[ "$run_now" != 2 ] || run_now=y
+	else
+		read run_now
+	fi
 	if [ "$run_now" != "y" ] && [ "$run_now" != "Y" ]; then
 		echo " 已停止。输入文件在 ${em_dir}/。"
 		return 0

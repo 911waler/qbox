@@ -414,11 +414,13 @@ def prepare(directory, source=None, *, input_fn=input, output=print):
                 if changed_scf:
                     output(f'关联 SCF 来源已改变或缺失：{linked_scf}')
                 if changed_source or changed_scf:
-                    choice = _choose(input_fn, output, {'1', '2'},
-                                     '1) 重新配置（回车）  2) 返回：', '1')
+                    choice = _choose(input_fn, output, {'1': '重新配置', '2': '返回'},
+                                     '1) 重新配置（回车）  2) 返回：', '1', back='2',
+                                     title='声子工作流的结构或关联 SCF 已改变')
                 else:
-                    choice = _choose(input_fn, output, {'0', '1', '2'},
-                                     '已有声子工作流：0) 复用输入（回车）  1) 重新配置  2) 返回：', '0')
+                    choice = _choose(input_fn, output, {'0': '复用输入', '1': '重新配置', '2': '返回'},
+                                     '已有声子工作流：0) 复用输入（回车）  1) 重新配置  2) 返回：', '0',
+                                     back='2', title='已有声子工作流')
                 if choice == '2':
                     return 10
                 if choice == '0':

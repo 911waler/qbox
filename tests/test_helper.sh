@@ -86,7 +86,8 @@ assert_or_update_golden() {
     fi
 }
 new_sandbox() { mktemp -d "$TEST_TMP_ROOT/case.XXXXXX"; }
-source_qbox() { QBOX_TEST_MODE=1 source "$PROJECT_ROOT/qbox"; }
+# Shell cases drive the line protocol, even when the suite runs in a real TTY.
+source_qbox() { QBOX_MENU=plain; QBOX_TEST_MODE=1 source "$PROJECT_ROOT/qbox"; }
 
 # Audit the files that are actually shipped, not a reconstructed monolithic
 # script. Keep the launcher in scope so accidental duplicate wrappers are caught.

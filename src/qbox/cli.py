@@ -120,6 +120,7 @@ Use --list to discover task IDs and names. --task selects a task explicitly;
 arguments after its ID/name are passed to that task's existing workflow.
 
 Configuration:
+  QBOX_MENU               Set to plain for the original numeric text menu
   QBOX_SHARED_ROOT        Shared dependency root for default Python/Multiwfn paths
   QBOX_PYTHON             Python executable for plots and analysis
   QBOX_MULTIWFN_HOME      Directory containing Multiwfn

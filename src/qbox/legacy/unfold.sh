@@ -90,10 +90,9 @@ function qe_extract_unfold_band_edges (){
 	reference_mode="${QE_UNFOLD_EDGE_REFERENCE_MODE:-}"
 	if [ "$reference_mode" != "relative" ] && [ "$reference_mode" != "absolute" ]; then
 		echo
-		echo ' 指定能量将作为价带/导带分界线。请选择能量标尺：'
-		echo '  1) 相对于费米能级 E-EF（推荐，与 unfold 图一致）'
-		echo '  2) QE 绝对能量'
-		read value
+		qe_menu_read value '指定能量作为价带和导带分界，选择能量标尺' '' '' \
+			'  1) 相对于费米能级 E-EF（推荐，与 unfold 图一致）' \
+			'  2) QE 绝对能量' || return $?
 		case "$value" in
 			1) reference_mode="relative" ;;
 			2) reference_mode="absolute" ;;
@@ -159,13 +158,10 @@ function qe_generate_unfold_inputs (){
 			echo " 掺杂/缺陷超胞结构：  $QE_UNFOLD_DISCOVERED_DEFECT"
 			echo " 结构判定：            $QE_UNFOLD_DISCOVERY_SUMMARY"
 			echo '-----------------------------------------------------------------'
-			echo ' 0) 确认使用以上三个识别结果'
-			echo ' 1) 不采用识别结果，进入手动指定'
-			echo ' 2) 取消'
-			echo '================================================================='
 			while true; do
-				echo ' 请确认自动识别结果：'
-				if ! read -r confirm_choice; then
+				if ! qe_menu_read confirm_choice 'unfold 自动识别候选' 2 2 \
+					"0) 确认使用 $QE_UNFOLD_DISCOVERED_PRIMITIVE、$QE_UNFOLD_DISCOVERED_PRISTINE、$QE_UNFOLD_DISCOVERED_DEFECT" \
+					'1) 不采用识别结果，进入手动指定' '2) 取消'; then
 					echo ' 未收到明确确认，不采用自动识别结果。'
 					return 1
 				fi
@@ -202,16 +198,14 @@ function qe_generate_unfold_inputs (){
 
 	while true; do
 		echo
-		echo '=========================== unfold 输入参数 ==========================='
-		echo " 0) 使用当前参数生成（15 秒无操作自动选择）"
-		echo " 1) 母相原胞结构（CIF/VASP）：${primitive_cif}"
-		echo " 2) pure 超胞结构（CIF/VASP）：${pristine_supercell_cif}"
-		echo " 3) 掺杂/缺陷超胞结构（CIF/VASP）：${defect_supercell_cif}"
-		echo " 4) 计算前缀：${calc_prefix}"
-		echo " 5) 原胞高对称路径 K 点间距：${k_spacing} 1/Angstrom"
-		echo ' 6) 取消'
-		echo '======================================================================'
-		QBOX_INPUT_MENU_TIMEOUT="$input_timeout" qe_read_choice_with_timeout choice 0 || return 1
+		qe_menu_timeout="$input_timeout" qe_menu_read choice 'unfold 输入参数' 6 0 \
+			" 0) 使用当前参数生成（${input_timeout} 秒无操作自动选择）" \
+			" 1) 母相原胞结构（CIF/VASP）：${primitive_cif}" \
+			" 2) pure 超胞结构（CIF/VASP）：${pristine_supercell_cif}" \
+			" 3) 掺杂/缺陷超胞结构（CIF/VASP）：${defect_supercell_cif}" \
+			" 4) 计算前缀：${calc_prefix}" \
+			" 5) 原胞高对称路径 K 点间距：${k_spacing} 1/Angstrom" \
+			' 6) 取消' || return $?
 		case "$choice" in
 			0) break ;;
 			1) echo ' 请输入母相原胞 CIF/VASP：'; read -r value || return 1; [ -n "$value" ] && primitive_cif="$value" ;;
