@@ -50,9 +50,11 @@ def _runtime_environment():
     """Preserve caller-relative tools before entering a private directory."""
     environment = os.environ.copy()
     environment['QBOX_PYTHON'] = environment.get('QBOX_PYTHON') or sys.executable
-    for key in ('QBOX_SHARED_ROOT', 'QBOX_MULTIWFN_HOME', 'QBOX_PSEUDO_ROOT'):
+    for key in ('QBOX_SHARED_ROOT', 'QBOX_MULTIWFN_HOME', 'QBOX_PSEUDO_ROOT', 'QBOX_SOC_PSEUDO_DIR'):
         if environment.get(key):
-            environment[key] = str(Path(environment[key]).expanduser().resolve())
+            path = Path(environment[key]).expanduser()
+            # Preserve the managed 'current' link when looking up its SOC sibling.
+            environment[key] = os.path.abspath(path) if key == 'QBOX_PSEUDO_ROOT' else str(path.resolve())
     if '/' in environment['QBOX_PYTHON']:
         # Resolving the executable symlink would discard a virtual environment.
         environment['QBOX_PYTHON'] = os.path.abspath(os.path.expanduser(environment['QBOX_PYTHON']))
@@ -67,9 +69,9 @@ def _runtime_environment():
 def _child_environment(input_fn, output):
     """Configure missing pseudos only when a new SCF input is needed."""
     environment = _runtime_environment()
-    if not environment.get('QBOX_PSEUDO_ROOT'):
+    if not environment.get('QBOX_PSEUDO_ROOT') and not environment.get('QBOX_SOC_PSEUDO_DIR'):
         output('尚未配置赝势总目录 QBOX_PSEUDO_ROOT。请输入包含 QE/SSSP、'
-               'QE/NCPP-PD04-PBE 或 PWmat/NCPP-SG15-PBE 的已有目录。')
+               'QE/NCPP-PD04-PBE、PWmat/NCPP-SG15-PBE 或 QE/SOC 的已有目录。')
         output('相对路径按调用时的当前目录解析；此次选择仅用于本次 SCF 向导。')
         while True:
             try:
@@ -79,9 +81,11 @@ def _child_environment(input_fn, output):
             if answer in ('', 'b'):
                 return None
             try:
-                candidate = Path(answer).expanduser().resolve()
+                candidate = Path(os.path.abspath(os.path.expanduser(answer)))
                 valid = candidate.is_dir() and any((candidate / subdir).is_dir() for subdir in
-                            ('QE/SSSP', 'QE/NCPP-PD04-PBE', 'PWmat/NCPP-SG15-PBE'))
+                            ('QE/SSSP', 'QE/NCPP-PD04-PBE', 'PWmat/NCPP-SG15-PBE', 'QE/SOC'))
+                if candidate.name == 'current' and (candidate.parent / 'soc/current').is_dir():
+                    valid = candidate.is_dir()
             except (OSError, RuntimeError, ValueError):
                 valid = False
             if valid:

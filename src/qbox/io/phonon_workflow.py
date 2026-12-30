@@ -197,7 +197,10 @@ def _log(directory, data, stage):
     path = _regular(_inside(directory, data['paths'][stage]['log']))
     text = path.read_text(errors='replace')
     if stage != 'plot':
-        if not re.search(r'\bJOB\s+DONE\.', text, re.I) or re.search(r'Error in routine|convergence NOT achieved', text, re.I):
+        last = re.split(r'iteration +#', text)[-1] if stage == 'scf' else text
+        if (not re.search(r'\bJOB\s+DONE\.', text, re.I)
+                or re.search(r'Error in routine|convergence NOT achieved', text, re.I)
+                or re.search(r'eigenvalues not converged', last, re.I)):
             raise ValueError(f'{stage} 日志未确认成功完成')
     if stage == 'scf' and not re.search(r'convergence has been achieved', text, re.I):
         raise ValueError('SCF 日志未确认自洽收敛')

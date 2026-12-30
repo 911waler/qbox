@@ -1,4 +1,8 @@
-# SOC pseudopotentials for task 41
+# Fully relativistic pseudopotentials in qbox
+
+Choose **4 SOC** under pw.x setting **10** or MD setting **2**. The Wannier90 CIF
+wizard uses the same PW menu. Selecting the table leaves spin settings unchanged.
+Task 41 can select the table automatically and set the spin flags.
 
 For a portable installation, put one fully relativistic UPF per element directly under
 `$QBOX_PSEUDO_ROOT/QE/SOC`. A site with a versioned root such as
@@ -32,6 +36,10 @@ qbox --task 41 sample.scf.in --np 4 --soc on --soc-pseudo-dir ./other-FR
 ```
 
 ## 中文使用说明
+
+在 pw.x 参数第 10 项或 MD 第 2 项中选 **4 SOC**，也可以用方向键选择。
+Wannier90 从 CIF 新建 SCF 时使用同一 pw.x 菜单。这些菜单只选库，保留自旋设置。
+缺少元素或校验失败时会给出提示，不会静默混用标量赝势。
 
 把全相对论 UPF 直接放在 `$QBOX_PSEUDO_ROOT/QE/SOC` 下，每种元素一份。若赝势根目录是
 `/data/pseudos/current`，也可独立维护 `/data/pseudos/soc/current`。上面的命令可从

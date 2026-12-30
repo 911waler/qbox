@@ -248,7 +248,7 @@ class FatbandTests(unittest.TestCase):
             cd run || exit
             ntyp=2; atmtype=([1]=Si [2]=O)
             declare -A pwin_soc_files
-            qe_fatband_cif_pseudos || exit
+            qe_load_soc_pseudos || exit
             pseudolib=SOC
             pseudo_dir_by_lib SOC
             pseudo_file_by_lib SOC 14

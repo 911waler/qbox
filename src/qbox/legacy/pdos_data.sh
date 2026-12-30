@@ -83,7 +83,7 @@ function qe_builtin_sumdos (){
 		if [[ "$base" =~ pdos_atm#[0-9]+\(Thank_you_for_using_qbox\)_wfc#[0-9]+\(Thank_you_for_using_qbox\) ]]; then
 			continue
 		fi
-		if [[ "$base" =~ pdos_atm#[0-9]+\(([A-Za-z][A-Za-z0-9]*)\)_wfc#[0-9]+\(([A-Za-z0-9_+-]+)\) ]]; then
+		if [[ "$base" =~ pdos_atm#[0-9]+\(([A-Za-z][A-Za-z0-9_]*)\)_wfc#[0-9]+\(([spdfg])(_j[0-9]+[.][0-9]+)?\) ]]; then
 			printf '%s\n' "${BASH_REMATCH[1]}" >> "$elements_file"
 			printf '%s %s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" >> "$orbitals_file"
 		fi
@@ -126,7 +126,8 @@ function qe_builtin_sumdos (){
 		[ -n "${element:-}" ] || continue
 		[ -n "${orbital:-}" ] || continue
 		shopt -s nullglob
-		files=( ./*.pdos_atm#*"(${element})"*"_wfc#"*"(${orbital})" )
+		files=( ./*.pdos_atm#*"(${element})_wfc#"*"(${orbital})"
+		        ./*.pdos_atm#*"(${element})_wfc#"*"(${orbital}_j"*")" )
 		shopt -u nullglob
 		if [ "${#files[@]}" -gt 0 ]; then
 			outfile="${element}_${orbital}.dat"

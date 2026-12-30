@@ -450,6 +450,8 @@ function run_qe_effective_mass_calculation (){
 		return 0
 	fi
 
+	qbox_python -m qbox.io.execution scalar "$em_dir/$calc_prefix.bands.in" || return 1
+	qbox_python -m qbox.io.execution pair "$em_dir/$calc_prefix.scf.in" "$em_dir/$calc_prefix.bands.in" || return 1
 	qe_ensure_runtime_for mpirun pw.x bands.x || {
 		echo ' 错误：QE 运行环境未通过检查，已停止 EM 计算。'
 		return 1
@@ -505,7 +507,7 @@ function run_qe_effective_mass_calculation (){
 			else
 				echo
 				echo ' 提取 EM/VBM.dat 和 EM/CBM.dat...'
-				if qe_extract_band_edge_dat "$em_dir" "${em_dir}/band.out"; then
+				if qe_extract_band_edge_dat "$em_dir" "${em_dir}/band.out" "${em_dir}/${calc_prefix}.bands.in"; then
 					extract_status="success"
 				else
 					extract_status="failed"

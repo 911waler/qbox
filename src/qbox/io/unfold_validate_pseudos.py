@@ -10,31 +10,14 @@ def main(argv=None):
 
     input_path = pathlib.Path(_argv[1])
     text = input_path.read_text()
-    match = re.search(r"(?im)^\s*pseudo_dir\s*=\s*['\"]([^'\"]+)", text)
-    if not match:
-        raise SystemExit(f"{input_path} 未设置 pseudo_dir")
-    pseudo_dir = pathlib.Path(match.group(1)).expanduser()
-    lines = text.splitlines()
-    ntyp_match = re.search(r"(?im)^\s*ntyp\s*=\s*(\d+)", text)
-    if not ntyp_match:
-        raise SystemExit(f"{input_path} 未设置 ntyp")
-    ntyp = int(ntyp_match.group(1))
+    from .execution import species
+    from .wannier_inputs import parse_namelists
     try:
-        start = next(i for i, line in enumerate(lines) if re.match(r"\s*ATOMIC_SPECIES\b", line, re.I)) + 1
-    except StopIteration:
-        raise SystemExit(f"{input_path} 没有 ATOMIC_SPECIES")
-    files = []
-    for line in lines[start:]:
-        if not line.strip():
-            continue
-        fields = line.split()
-        if len(fields) < 3:
-            break
-        files.append(fields[2])
-        if len(files) == ntyp:
-            break
-    if len(files) != ntyp:
-        raise SystemExit(f"{input_path} 仅解析到 {len(files)}/{ntyp} 个赝势文件")
+        settings = parse_namelists(text)
+        pseudo_dir = pathlib.Path(settings["control"]["pseudo_dir"]).expanduser()
+        files = [name for _, name in species(text, settings["system"]["ntyp"])]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise SystemExit(f"{input_path} 的赝势设置无效：{exc}") from exc
     for name in files:
         path = pseudo_dir / name
         if not path.is_file():

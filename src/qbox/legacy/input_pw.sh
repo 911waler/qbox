@@ -76,7 +76,7 @@ pwin_diago_thr_init="${PWIN_DEFAULT_DIAGO_THR_INIT:-1.D-8}"
 pseudolib="${PWIN_DEFAULT_PSEUDOLIB:-SSSP}"
 case "$pseudolib" in
 	SOC)
-		qe_fatband_cif_pseudos || { qe_release_structure_context_with_status 1; return 1; } ;;
+		qe_load_soc_pseudos || { qe_release_structure_context_with_status 1; return 1; } ;;
 	SSSP|PD04|SG15) ;;
 	*) pseudolib='SSSP' ;;
 esac
@@ -260,19 +260,8 @@ while [[ "$pwin_arg" != "14" ]]; do
 			qe_pwin_menu
 			;;
 		"10")
-			PS3=''
-			pseudolib_array=("SSSP" "PD04" "SG15")
-			while qe_select_label ipseudolib '选择赝势库' '' "${pseudolib_array[@]}"; do
-				case $ipseudolib in
-					"SSSP"|"PD04"|"SG15")
-						pseudolib="$ipseudolib"
-						qe_pwin_menu
-						break
-						;;
-					*) echo "请输入有效的功能编号..." >&2
-						;;
-				esac
-			done
+			qe_select_pseudolib || :
+			qe_pwin_menu
 			;;
 		"11")
 			qe_pwin_cutoff_menu

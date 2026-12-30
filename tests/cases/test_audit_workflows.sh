@@ -7,6 +7,7 @@ audit_em_setup() {
     sandbox="$(new_sandbox)" || return 1
     mkdir -p "$sandbox/EM"
     cp "$TESTS_DIR/fixtures/audit-workflows/em-native/"* "$sandbox/EM/"
+    sed "s/'bands'/'scf'/" "$sandbox/EM/same-cif-audit.bands.in" >"$sandbox/EM/same-cif-audit.scf.in"
     cd "$sandbox" || return 1
     # Native calculation is the slow external boundary. Replay its exact
     # products, keeping extraction, unit conversion and fitting real.

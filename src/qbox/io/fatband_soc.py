@@ -169,7 +169,6 @@ def soc_pseudos(text, settings, override):
     if selected is not None:
         directory = selected
         names = _match_files(directory, labels)
-        cutoff = _cutoff_hint(directory, labels, names)
         if not override:
             target_xc = {_xc_family(_upf_metadata(directory / name)[2]) for name in names}
             if target_xc - {""} and (source_xc - {""}) - target_xc:
@@ -178,9 +177,12 @@ def soc_pseudos(text, settings, override):
             lines[i] = lines[i][:row.start(2)] + name + lines[i][row.end(2):]
         if not override:
             print(" 已自动切换到全相对论赝势库，请核对泛函、价电子数、能带数和截断能。")
-        ecutwfc = settings["system"].get("ecutwfc")
-        if cutoff and isinstance(ecutwfc, (float, int)) and ecutwfc < cutoff:
-            print(f" 提示：保留原输入 ecutwfc = {ecutwfc:g} Ry，低于新赝势建议值 {cutoff:g} Ry。")
+    else:
+        names = [row[2] for _, row in rows]
+    cutoff = _cutoff_hint(directory, labels, names)
+    ecutwfc = settings["system"].get("ecutwfc")
+    if cutoff and isinstance(ecutwfc, (float, int)) and ecutwfc < cutoff:
+        print(f" 提示：保留原输入 ecutwfc = {ecutwfc:g} Ry，低于新赝势建议值 {cutoff:g} Ry。")
     print(f" SOC 计算使用的赝势目录：{directory.resolve()}")
     return rewrite_namelists("".join(lines), {"control": {"pseudo_dir": str(directory.resolve())}})
 

@@ -102,6 +102,20 @@ def matlab_parula_colormap():
     )
 
 
+def read_boxes(infile):
+    """Return projected total and one spin-summed row per spatial box."""
+    with Path(infile).open() as stream:
+        header = stream.readline().lower()
+    data = np.loadtxt(infile, comments="#", ndmin=2)
+    if "tot_up" in header and "tot_dw" in header:
+        if data.shape[1] < 7 or (data.shape[1] - 5) % 2:
+            raise ValueError("自旋极化 LDOS 数据缺少配对的空间箱列")
+        return data[:, 0], data[:, 3:5].sum(axis=1), (data[:, 5::2] + data[:, 6::2]).T
+    if data.shape[1] < 4:
+        raise ValueError("LDOS 数据列数不足，需要能量、总态密度、投影总和及至少一个空间箱")
+    return data[:, 0], data[:, 2], data[:, 3:].T
+
+
 def main(argv=None):
     matplotlib.use("Agg")
     parser = argparse.ArgumentParser(description="Plot QE projwfc.x LDOS boxes data.")
@@ -115,15 +129,7 @@ def main(argv=None):
     if not infile.is_file():
         raise SystemExit(f"找不到 LDOS 数据文件：{infile}")
 
-    data = np.loadtxt(infile, comments="#")
-    if data.ndim == 1:
-        data = data.reshape(1, -1)
-    if data.shape[1] < 4:
-        raise SystemExit("LDOS 数据列数不足：需要 E, tot(E), totldos 和至少一个 box 列。")
-
-    energy = data[:, 0]
-    total = data[:, 2]
-    ldos = data[:, 3:].T
+    energy, total, ldos = read_boxes(infile)
     total = np.where(np.isfinite(total), total, np.nan)
     ldos = np.where(np.isfinite(ldos), ldos, np.nan)
     boxes = np.arange(1, ldos.shape[0] + 1)

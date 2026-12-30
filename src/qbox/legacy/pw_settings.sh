@@ -1,6 +1,37 @@
 #!/usr/bin/env bash
 # Internal compatibility module; source via legacy/load.sh.
 
+# Resolve relative overrides from the project, before the CIF workflow changed directories.
+function qe_load_soc_pseudos (){
+    local result row symbol name
+    local -a rows
+    result="$(cd "${PWIN_SOC_PROJECT:-$PWD}" && qbox_python -m qbox.io.fatband cif-pseudos \
+        "${QBOX_SOC_PSEUDO_DIR:-}" "${PWIN_SOC_INTERACTIVE:-1}" "${atmtype[@]:1:ntyp}")" || return 1
+    mapfile -t rows <<< "$result"
+    [ "${#rows[@]}" -eq "$((ntyp + 2))" ] || return 1
+    pwin_soc_dir="${rows[0]}"
+    pwin_soc_cutoff="${rows[1]}"
+    for row in "${rows[@]:2}"; do
+        read -r symbol name <<< "$row"
+        pwin_soc_files[$symbol]="$name"
+    done
+}
+
+# PW and MD share these stable numeric choices. The UPF choice alone never enables lspinorb.
+function qe_select_pseudolib (){
+    local selected
+    qe_select_label selected '选择赝势库' '' SSSP PD04 SG15 'SOC（全相对论 UPF）' || return $?
+    case "$selected" in
+        SOC*)
+            qe_load_soc_pseudos || return 1
+            pseudolib=SOC
+            echo ' 已选择全相对论赝势。仅更换赝势不会开启自旋轨道耦合。'
+            ;;
+        SSSP|PD04|SG15) pseudolib="$selected" ;;
+        *) return 1 ;;
+    esac
+}
+
 function pseudo_dir_by_lib (){
 	local lib="$1"
 	if [ "$lib" == "SSSP" ]; then

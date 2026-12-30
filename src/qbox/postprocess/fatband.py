@@ -308,15 +308,22 @@ def load_run(directory, selection):
     if (directory / "mesh.in").exists():
         stages.extend(["mesh", "mesh_proj"])
     for stage in stages:
+        eigenvalue_warning = False
         with (directory / f"{stage}.out").open(errors="replace") as handle:
             for line in handle:
                 if stage == "scf" and "Exchange-correlation" in line:
                     match = re.search(r"Exchange-correlation\s*=\s*(\S+)", line)
                     if match:
                         functional = match[1]
-                if "convergence NOT achieved" in line or "eigenvalues not converged" in line:
+                if "convergence NOT achieved" in line or "Error in routine" in line:
                     raise ValueError(f"{stage}.out 包含未收敛的结果")
+                if stage == "scf" and re.search(r"iteration +#", line):
+                    eigenvalue_warning = False
+                if "eigenvalues not converged" in line:
+                    eigenvalue_warning = True
                 if "JOB DONE" in line:
+                    if eigenvalue_warning:
+                        raise ValueError(f"{stage}.out 包含未收敛的结果")
                     break
             else:
                 raise ValueError(f"{stage}.out 未正常结束")

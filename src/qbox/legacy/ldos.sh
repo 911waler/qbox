@@ -89,11 +89,16 @@ function redraw_qe_ldos_plot (){
 function qe_ldos_output_success (){
 	local calc_prefix="$1"
 	[ -s LDOS/ldos.out ] || return 1
-	{ grep -q "JOB DONE" LDOS/ldos.out || grep -qi "Writing data to file" LDOS/ldos.out; } || return 1
+	qe_output_success LDOS/ldos.out || return 1
+	[ ! nscf.out -nt LDOS/ldos.out ] && [ ! LDOS/ldos.in -nt LDOS/ldos.out ] || return 1
 	if [ -n "$calc_prefix" ] && [ -f LDOS/ldos.in ]; then
 		qe_pdos_input_matches_prefix LDOS/ldos.in "$calc_prefix" || return 1
 	fi
-	{ compgen -G "LDOS/*.pdos.ldos_boxes" >/dev/null || compgen -G "LDOS/*.pdos.ldos_boxes.dat" >/dev/null; }
+	local data
+	for data in "LDOS/$calc_prefix.pdos.ldos_boxes" "LDOS/$calc_prefix.pdos.ldos_boxes.dat"; do
+		[ -s "$data" ] && [ ! nscf.out -nt "$data" ] && [ ! LDOS/ldos.in -nt "$data" ] && return 0
+	done
+	return 1
 }
 
 function qe_ldos_plot_success (){
@@ -182,7 +187,7 @@ function run_qe_ldos_calculation (){
 	if [ -f "$ldos_input" ] && ! qe_pdos_input_matches_prefix "$ldos_input" "$calc_prefix"; then
 		echo
 		echo " 检测到 ${ldos_input} 的 prefix 与当前前缀 '${calc_prefix}' 不一致，将重新生成。"
-		rm -f "$ldos_input"
+		qe_backup_input "$ldos_input" || return 1
 	fi
 
 	if [ ! -f "$scf_input" ]; then
@@ -213,6 +218,7 @@ function run_qe_ldos_calculation (){
 		return 1
 	fi
 
+	qbox_python -m qbox.io.execution pair "$scf_input" "$nscf_input" || return 1
 	if [ "$recalc_completed" == "yes" ]; then
 		echo " 将旧的 LDOS 输出移入时间戳备份目录。"
 		qe_clean_ldos_generated_outputs || return 1
@@ -242,7 +248,7 @@ function run_qe_ldos_calculation (){
 	fi
 
 	echo
-	if [ "$recalc_completed" == "no" ] && qe_output_success_for_prefix nscf.out "$calc_prefix"; then
+	if [ "$scf_status" == "skipped" ] && qe_output_success_for_prefix nscf.out "$calc_prefix"; then
 		echo " 跳过 NSCF 计算：已有成功的 nscf.out。"
 		nscf_status="skipped"
 	elif [ "$scf_status" == "failed" ]; then
@@ -261,7 +267,7 @@ function run_qe_ldos_calculation (){
 			if [ "$recalc_completed" == "yes" ] && [ -f "$ldos_input" ]; then
 				echo
 				echo " 将根据最新 nscf.out 重新生成 ${ldos_input}。"
-				rm -f "$ldos_input"
+				qe_backup_input "$ldos_input" || return 1
 			fi
 			qe_print_input_generation_header "$ldos_input" "projwfc.x / LDOS"
 			old_fname1="$fname1"
@@ -289,7 +295,7 @@ function run_qe_ldos_calculation (){
 	fi
 
 	echo
-	if [ "$recalc_completed" == "no" ] && qe_ldos_output_success "$calc_prefix"; then
+	if [ "$nscf_status" == "skipped" ] && qe_ldos_output_success "$calc_prefix"; then
 		echo " 跳过 projwfc.x LDOS 计算：已有成功的 LDOS 输出。"
 		ldos_status="skipped"
 	elif [ "$nscf_status" == "failed" ]; then
@@ -310,7 +316,7 @@ function run_qe_ldos_calculation (){
 	else
 		echo " 整理 LDOS box 数据：${rename_command}"
 		qe_finalize_ldos_boxes_dat
-		if compgen -G "LDOS/*.pdos.ldos_boxes.dat" >/dev/null; then
+		if [ -s "LDOS/$calc_prefix.pdos.ldos_boxes.dat" ]; then
 			rename_status="success"
 		else
 			rename_status="failed"

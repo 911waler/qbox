@@ -188,22 +188,20 @@ function qe_generate_band_pw_input_by_precision (){
 	fi
 }
 
+function qe_render_post_input (){
+	qbox_python -m qbox.io.execution post "$1" "$2" "$3"
+}
+
 function qe_pdos_input_matches_prefix (){
-	local infile="$1"
-	local calc_prefix="$2"
-	[ -f "$infile" ] && awk -v p="$calc_prefix" '
-		BEGIN{found=0; ok=1}
-		tolower($0) ~ /^[[:space:]]*prefix[[:space:]]*=/ {
-			found=1
-			line=$0
-			sub(/^[^=]*=[[:space:]]*/, "", line)
-			gsub(/[[:space:]]*,[[:space:]]*$/, "", line)
-			gsub(/^[[:space:]]*["'\'']|["'\''][[:space:]]*$/, "", line)
-			ok=(line==p ? 0 : 1)
-			exit ok
-		}
-		END{if(!found) exit 1; exit ok}
-	' "$infile"
+	[ -f "$1" ] && qbox_python -m qbox.io.execution prefix "$1" "$2"
+}
+
+function qe_backup_input (){
+	local backup
+	[ -f "$1" ] || return 0
+	backup="$(mktemp -- "$1.previous.XXXXXXXX")" || return 1
+	mv -- "$1" "$backup" || return 1
+	echo " 已保留旧输入：$backup"
 }
 
 function qe_ensure_band_inputs (){
@@ -287,7 +285,7 @@ function qe_ensure_band_inputs (){
 	fi
 
 	if [ -f "BAND/bands.in" ]; then
-		qe_prepare_bandsx_input_for_band_dir "BAND/bands.in"
+		qe_atomic_rewrite "BAND/bands.in" qe_render_post_input "$calc_prefix.scf.in" bands || return 1
 	fi
 
 	return $status
@@ -295,14 +293,22 @@ function qe_ensure_band_inputs (){
 
 function qe_output_success (){
 	local outfile="$1"
-	[ -f "$outfile" ] && grep -q "JOB DONE" "$outfile"
+	[ -s "$outfile" ] && grep -q "JOB DONE" "$outfile" || return 1
+	! grep -Eqi 'Error in routine|convergence NOT achieved' "$outfile" || return 1
+	if grep -qi 'eigenvalues not converged' "$outfile"; then
+		# c_bands warnings during early SCF iterations can be transient.
+		awk '/iteration +#/ {bad=0} /eigenvalues not converged/ {bad=1} END {exit bad}' "$outfile"
+	fi
 }
 
 function qe_output_success_for_prefix (){
 	local outfile="$1"
 	local calc_prefix="$2"
 	qe_output_success "$outfile" || return 1
-	[ -d "tmp/${calc_prefix}.save" ] || return 1
+	local input="${calc_prefix}.${outfile%.out}.in"
+	[ "$outfile" != nscf.out ] || [ ! scf.out -nt "$outfile" ] || return 1
+	[ ! "$input" -nt "$outfile" ] || return 1
+	qbox_python -m qbox.io.execution saved "$input" "$outfile" "$calc_prefix"
 }
 
 function qe_band_pw_output_success (){
@@ -315,6 +321,7 @@ function qe_band_pw_output_success (){
 	elif [ -f "BAND/${calc_prefix}.band.in" ]; then
 		band_input="BAND/${calc_prefix}.band.in"
 	fi
+	[ ! scf.out -nt BAND/band.out ] && [ ! "$band_input" -nt BAND/band.out ] || return 1
 	if [ -n "$band_input" ]; then
 		qe_pdos_input_matches_prefix "$band_input" "$calc_prefix" || return 1
 	fi
@@ -323,13 +330,15 @@ function qe_band_pw_output_success (){
 function qe_bandsx_output_success (){
 	[ -s BAND/bands.out ] || return 1
 	qe_output_success BAND/bands.out || return 1
-	[ -s BAND/bands.dat.gnu ] || return 1
+	[ -s BAND/bands.dat.gnu ] && [ ! BAND/band.out -nt BAND/bands.out ] &&
+		[ ! BAND/bands.in -nt BAND/bands.out ] && [ ! BAND/band.out -nt BAND/bands.dat.gnu ]
 }
 
 function qe_pdos_output_success (){
 	local calc_prefix="$1"
 	[ -s PDOS/pdos.out ] || return 1
-	{ grep -q "JOB DONE" PDOS/pdos.out || grep -qi "Writing data to file" PDOS/pdos.out; } || return 1
+	qe_output_success PDOS/pdos.out || return 1
+	[ ! nscf.out -nt PDOS/pdos.out ] && [ ! PDOS/pdos.in -nt PDOS/pdos.out ] || return 1
 	if [ -n "$calc_prefix" ] && [ -f PDOS/pdos.in ]; then
 		qe_pdos_input_matches_prefix PDOS/pdos.in "$calc_prefix" || return 1
 	fi
@@ -362,15 +371,15 @@ function qe_pdos_plot_success_in_dir (){
 
 function qe_clean_pdos_generated_outputs (){
 	local backup file
-	backup="PDOS/previous-$(date +%Y%m%d-%H%M%S).$$"
-	mkdir -p "$backup" || return 1
-	for file in PDOS/pdos.out PDOS/pdos.dat.pdos_* PDOS/*.pdos_* PDOS/*.dat; do
-		[ -f "$file" ] && mv -- "$file" "$backup/" || true
+	[ -f PDOS/pdos.out ] || [ -d PDOS/ATOM_PDOS ] || compgen -G "PDOS/*.pdos_*" >/dev/null || return 0
+	backup="$(mktemp -d "PDOS/previous-$(date +%Y%m%d-%H%M%S).XXXXXXXX")" || return 1
+	for file in PDOS/pdos.out PDOS/*.pdos_*; do
+		[ ! -f "$file" ] || mv -- "$file" "$backup/" || return 1
 	done
 	if [ -d PDOS/ATOM_PDOS ]; then
-		mkdir -p "$backup/ATOM_PDOS"
+		mkdir -p "$backup/ATOM_PDOS" || return 1
 		for file in PDOS/ATOM_PDOS/pdos.dat.pdos_* PDOS/ATOM_PDOS/*.pdos_* PDOS/ATOM_PDOS/*_tot.dat PDOS/ATOM_PDOS/*_s.dat PDOS/ATOM_PDOS/*_p.dat PDOS/ATOM_PDOS/*_d.dat PDOS/ATOM_PDOS/*_f.dat PDOS/ATOM_PDOS/*_g.dat PDOS/ATOM_PDOS/*_element_dos.png PDOS/ATOM_PDOS/*_orbital_dos.png PDOS/ATOM_PDOS/*_combined_pdos.png; do
-			[ -f "$file" ] && mv -- "$file" "$backup/ATOM_PDOS/" || true
+			[ ! -f "$file" ] || mv -- "$file" "$backup/ATOM_PDOS/" || return 1
 		done
 	fi
 }

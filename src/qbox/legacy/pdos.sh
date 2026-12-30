@@ -58,7 +58,7 @@ function qe_write_pdos_input (){
 	qe_print_input_generation_header "$pdos_input" "projwfc.x / PDOS"
 	echo " 缺少 ${pdos_input}，将生成 projwfc.x 输入文件。"
 	qe_menu_read pdos_type 'PDOS 体系类型' '' '' \
-		'  1) 非金属/有带隙掺杂体系（tetrahedra；不写 degauss）' \
+		'  1) 沿用 NSCF 的积分设置（四面体法需 NSCF 已设 tetrahedra）' \
 		'  2) 金属/费米面穿过能带掺杂体系（smearing 展宽）' || return $?
 	while [ "$pdos_type" != "1" ] && [ "$pdos_type" != "2" ]; do
 		echo ' 请输入 1 或 2。'
@@ -240,6 +240,7 @@ function run_qe_pdos_batch_stage (){
 			PWIN_DEFAULT_SCF_CONV_THR="${QE_PDOS_CONV_THR:-1.D-7}" \
 			PWIN_DEFAULT_ODD_ELECTRON_DEGAUSS="${QE_PDOS_DEGAUSS:-0.01}" \
 			qe_generate_pwin_for_task "$calc_prefix" energy "$scf_input" "$structure_file" || return 1
+			qe_prepare_pdos_batch_pw_input "$scf_input" || return 1
 		fi
 		if [ ! -f "$nscf_input" ]; then
 			QE_GENERATE_PWIN_COMPACT=1 PWIN_DEFAULT_PSEUDOLIB=PD04 \
@@ -247,9 +248,9 @@ function run_qe_pdos_batch_stage (){
 			PWIN_DEFAULT_BANDS_NBND_FACTOR="${QE_PDOS_NBND_FACTOR:-1.2}" \
 			PWIN_DEFAULT_ODD_ELECTRON_DEGAUSS="${QE_PDOS_DEGAUSS:-0.01}" \
 			qe_generate_pwin_for_task "$calc_prefix" nscf "$nscf_input" "$structure_file" || return 1
+			qe_prepare_pdos_batch_pw_input "$nscf_input" || return 1
 		fi
-		qe_prepare_pdos_batch_pw_input "$scf_input" || return 1
-		qe_prepare_pdos_batch_pw_input "$nscf_input" || return 1
+		qbox_python -m qbox.io.execution pair "$scf_input" "$nscf_input" || return 1
 		echo " 批处理PDOS输入准备完成：$scf_input、$nscf_input"
 		return 0
 	fi
@@ -259,6 +260,7 @@ function run_qe_pdos_batch_stage (){
 		return 1
 	}
 
+	qbox_python -m qbox.io.execution pair "$scf_input" "$nscf_input" || return 1
 	case "$stage" in
 		scf)
 			if [ "$recalc" != "1" ] && qe_output_success_for_prefix scf.out "$calc_prefix"; then
@@ -283,12 +285,12 @@ function run_qe_pdos_batch_stage (){
 				echo ' projwfc已有成功结果，跳过。'; return 0
 			fi
 			if [ ! -f "$pdos_input" ] || ! qe_pdos_input_matches_prefix "$pdos_input" "$calc_prefix"; then
+				qe_backup_input "$pdos_input" || return 1
 				qe_write_pdos_input_batch "$calc_prefix" "$pdos_input" || return 1
 			fi
 			qe_ensure_runtime_for mpirun projwfc.x || return 1
-			if [ "$recalc" == "1" ]; then
-				qe_clean_pdos_generated_outputs || return 1
-			fi
+			qe_atomic_rewrite "$pdos_input" qe_render_post_input "$nscf_input" projwfc || return 1
+			qe_clean_pdos_generated_outputs || return 1
 			qe_run_stage stage_status . PDOS/pdos.out qe_pdos_output_success "$calc_prefix" -- \
 				mpirun -np "$np" projwfc.x -in "$pdos_input"
 			;;
@@ -369,7 +371,7 @@ function run_qe_pdos_calculation (){
 	if [ -f "$pdos_input" ] && ! qe_pdos_input_matches_prefix "$pdos_input" "$calc_prefix"; then
 		echo
 		echo " 检测到 ${pdos_input} 的 prefix 与当前前缀 '${calc_prefix}' 不一致，将重新生成。"
-		rm -f "$pdos_input"
+		qe_backup_input "$pdos_input" || return 1
 	fi
 
 	if [ ! -f "$scf_input" ]; then
@@ -400,10 +402,7 @@ function run_qe_pdos_calculation (){
 		return 1
 	fi
 
-	if [ "$recalc_completed" == "yes" ]; then
-		echo " 将旧的 PDOS 输出移入时间戳备份目录。"
-		qe_clean_pdos_generated_outputs || return 1
-	fi
+	qbox_python -m qbox.io.execution pair "$scf_input" "$nscf_input" || return 1
 
 	if [ "$all_pdos_steps_done" == "1" ]; then
 		scf_command="跳过：已有成功的 scf.out 和 tmp/${calc_prefix}.save"
@@ -431,7 +430,7 @@ function run_qe_pdos_calculation (){
 	fi
 
 	echo
-	if [ "$recalc_completed" == "no" ] && qe_output_success_for_prefix nscf.out "$calc_prefix"; then
+	if [ "$scf_status" == "skipped" ] && qe_output_success_for_prefix nscf.out "$calc_prefix"; then
 		echo " 跳过 NSCF 计算：已有成功的 nscf.out。"
 		nscf_status="skipped"
 	elif [ "$scf_status" == "failed" ]; then
@@ -450,7 +449,7 @@ function run_qe_pdos_calculation (){
 			if [ "$recalc_completed" == "yes" ] && [ -f "$pdos_input" ]; then
 				echo
 				echo " 将根据最新 Fermi level 重新生成 ${pdos_input}。"
-				rm -f "$pdos_input"
+				qe_backup_input "$pdos_input" || return 1
 			fi
 			qe_write_pdos_input "$calc_prefix" "$pdos_input" || {
 				echo
@@ -467,13 +466,15 @@ function run_qe_pdos_calculation (){
 	fi
 
 	echo
-	if [ "$recalc_completed" == "no" ] && qe_pdos_output_success "$calc_prefix"; then
+	if [ "$nscf_status" == "skipped" ] && qe_pdos_output_success "$calc_prefix"; then
 		echo " 跳过 projwfc.x PDOS 计算：已有成功的 PDOS 输出。"
 		pdos_status="skipped"
 	elif [ "$nscf_status" == "failed" ]; then
 		echo " 跳过 projwfc.x PDOS 计算：NSCF 失败。"
 		pdos_status="failed"
 	else
+		qe_atomic_rewrite "$pdos_input" qe_render_post_input "$nscf_input" projwfc || return 1
+		qe_clean_pdos_generated_outputs || return 1
 		echo " 开始 projwfc.x PDOS 计算：${pdos_command}"
 		qe_run_stage pdos_status . PDOS/pdos.out qe_pdos_output_success "$calc_prefix" -- \
 			mpirun -np "$projwfc_threads" projwfc.x -in "$pdos_input"
@@ -482,7 +483,7 @@ function run_qe_pdos_calculation (){
 	fi
 
 	echo
-	if [ "$recalc_completed" == "no" ] && qe_pdos_output_success "$calc_prefix" && qe_pdos_clean_success; then
+	if [ "$pdos_status" == "skipped" ] && qe_pdos_output_success "$calc_prefix" && qe_pdos_clean_success; then
 		echo " 跳过 cleanPDOS：已有 PDOS/ATOM_PDOS 原始 PDOS 文件。"
 		clean_status="skipped"
 	elif [ "$pdos_status" == "failed" ]; then
@@ -497,7 +498,7 @@ function run_qe_pdos_calculation (){
 	fi
 
 	echo
-	if [ "$recalc_completed" == "no" ] && qe_pdos_output_success "$calc_prefix" && qe_pdos_sum_success; then
+	if [ "$clean_status" == "skipped" ] && qe_pdos_output_success "$calc_prefix" && qe_pdos_sum_success; then
 		echo " 跳过 sumdos：已有汇总 PDOS 数据。"
 		sum_status="skipped"
 	elif [ "$clean_status" == "failed" ]; then

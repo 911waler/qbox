@@ -565,7 +565,10 @@ function qe_atomic_rewrite (){
     qe_cleanup_register "$temp_file" || { rm -f -- "$temp_file"; return 1; }
     "$writer" "$target" "$@" >"$temp_file"
     status=$?
-    if [ "$status" -eq 0 ]; then
+    # An identical rewrite must not invalidate completed calculations by mtime.
+    if [ "$status" -eq 0 ] && [ -f "$target" ] && cmp -s -- "$target" "$temp_file"; then
+        rm -f -- "$temp_file"
+    elif [ "$status" -eq 0 ]; then
         chmod --reference="$target" "$temp_file" 2>/dev/null || true
         mv -f -- "$temp_file" "$target" || status=$?
     fi

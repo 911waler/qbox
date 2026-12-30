@@ -4,6 +4,8 @@
 function mdin (){
     local -a qe_rows=()
 	local md_gen_status md_context_status
+	local pwin_soc_dir pwin_soc_cutoff
+	local -A pwin_soc_files=()
 
 #check the input file
 if [ -z "$fname1" ]; then
@@ -88,14 +90,8 @@ while [[ "$md_arg" != "7" ]]; do
             qe_md_menu
             ;;
         "2")
-            PS3=''
-            pseudolib_array=("SSSP" "PD04" "SG15")
-            while qe_select_label ipseudolib '选择赝势库' '' "${pseudolib_array[@]}"; do
-                case $ipseudolib in
-                    "SSSP"|"PD04"|"SG15") pseudolib="$ipseudolib"; qe_md_menu; break ;;
-                    *) echo "请输入有效的功能编号..." >&2 ;;
-                esac
-            done
+            qe_select_pseudolib || :
+            qe_md_menu
             ;;
         "3")
             qe_read_field md_time_ps '请输入 MD 模拟总时间，单位 ps，例如 8' || {

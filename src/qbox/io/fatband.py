@@ -117,7 +117,7 @@ def print_cif_pseudos(labels, override, interactive):
                 raise
             selected = prompt_soc_directory(exc)
             directory, cutoff, matches = cif_pseudos(labels, selected)
-        print(f" CIF 使用全相对论赝势库：{directory}")
+        print(f" 使用全相对论赝势库：{directory}")
         if cutoff:
             print(f" 采用 PseudoDojo normal 建议值，ecutwfc = {cutoff:g} Ry，请检查截断能收敛性。")
     print(directory)

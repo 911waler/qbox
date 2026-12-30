@@ -73,7 +73,20 @@ function qe_run_stage (){
 	(
 		cd "$_qe_stage_workdir" || exit 1
 		set -o pipefail
-		"${_qe_stage_command_args[@]}" 2>&1 | tee "$_qe_stage_log_file"
+		local rc=0 previous
+		"${_qe_stage_command_args[@]}" 2>&1 | tee "$_qe_stage_log_file" || rc=$?
+		# Small projection matrices can be smaller than QE's default ScaLAPACK grid.
+		# Retry only that failure, retaining the MPI count and the first log.
+		if [ "${_qe_stage_command_args[3]-}" = projwfc.x ] &&
+		   grep -qi 'Error in routine *blk2cyc_zredist' "$_qe_stage_log_file" &&
+		   grep -qi 'nb less than the number of proc' "$_qe_stage_log_file"; then
+			previous="$(mktemp -- "${_qe_stage_log_file}.failed.XXXXXXXX")" || exit 1
+			cp -- "$_qe_stage_log_file" "$previous" || exit 1
+			echo " projwfc.x 的对角化进程网格过大，保持 MPI 进程数，使用 -ndiag 1 重试一次。原日志：$previous" >&2
+			"${_qe_stage_command_args[@]}" -ndiag 1 2>&1 | tee "$_qe_stage_log_file"
+		else
+			exit "$rc"
+		fi
 	) || _qe_stage_exit_status=$?
 	if [ "$_qe_stage_exit_status" -eq 0 ] && "$_qe_stage_success_fn" "${_qe_stage_success_args[@]}"; then
 		printf -v "$_qe_stage_result_name" '%s' success || return 2

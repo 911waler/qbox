@@ -204,6 +204,16 @@ a numeric filename and a task ID; the remaining arguments are input paths, not
 legacy selectors. Tasks may still ask for workflow-specific choices. The module
 entry `python -m qbox` is also available after installation.
 
+## Pseudopotentials and calculation checks
+
+Open item **10** in the pw.x input menu or item **2** in the MD menu. Use arrow keys or numbers to choose **1 SSSP**, **2 PD04**, **3 SG15** or **4 SOC (fully relativistic UPFs)**. Selecting the [SOC library](docs/soc-pseudopotentials.md) selects files and cutoff hints. Check `noncolin` and `lspinorb` separately for ordinary inputs. Task 41 handles these flags through its own SOC menu.
+
+- Tasks 13–15 check paired PW inputs and rerun downstream stages after an upstream calculation. Check structural changes and UPF contents before reusing old results.
+- Task 16 reports `gdir`, the actual QE direction and the polarization quantum. Set the longitudinal sampling with `nppstr` and refine the transverse mesh separately. Use an insulating system and a reference path for polarization differences.
+- Task 17 keeps compatible norm-conserving UPFs. Recheck cutoffs if scalar USPP/PAW inputs switch to PD04. Incompatible relativistic models stop before calculation.
+- Automatic band indexing in task 18 and unfolding in task 19 require a non-spin-polarized scalar model.
+- On the specific `projwfc.x` error `blk2cyc_zredist` with `nb less than the number of proc`, qbox saves the failed log and retries that stage once with `-ndiag 1` and the original MPI process count.
+
 ## Projected bands and PDOS (task 41)
 
 Run from the project directory with QE and MPI available. Task 41 asks for **1 without SOC**, **2 with SOC** or **3 both**, then the MPI process count. The first two modes offer optional PDOS. For batch runs, specify `--np` and `--soc off|on|both`. With `--np` alone, the input spin settings are preserved.

@@ -37,17 +37,17 @@ function qe_extract_band_edge_dat (){
 		return 1
 	fi
 
-	if [ $((nelec_integer % 2)) -eq 1 ]; then
-		band_input=''
+	band_input="${3:-}"
+	if [ -z "$band_input" ]; then
 		for band_input in "${band_dir}"/*.bands.in "${band_dir}"/*.band.in; do
 			[ -f "$band_input" ] && break
 			band_input=''
 		done
-		if [ -n "$band_input" ] && grep -Eqi "^[[:space:]]*nspin[[:space:]]*=[[:space:]]*2([[:space:],]|$)" "$band_input"; then
-			echo " 错误：检测到奇数电子体系（nelec=${nelec_integer}）且 ${band_input} 使用 nspin=2。"
-			echo ' 自旋极化结果需要分别确认两个自旋通道的 VBM/CBM，不能按非自旋 band index 自动提取。'
-			return 1
-		fi
+	fi
+	if [ -n "$band_input" ]; then
+		qbox_python -m qbox.io.execution scalar "$band_input" || return 1
+	fi
+	if [ $((nelec_integer % 2)) -eq 1 ]; then
 		vbm_index=$(((nelec_integer + 1) / 2))
 		qe_print_odd_electron_notice "$nelec_integer" "按非自旋单重占据前沿带提取：VBM/SOMO=band ${vbm_index}，CBM/LUMO=band $((vbm_index + 1))"
 	else

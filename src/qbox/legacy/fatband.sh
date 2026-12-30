@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Keep the original project as the working directory for relative pseudo_dir.
 function qe_fatband_output_success (){
-    qe_output_success "$1" && ! grep -Eq 'convergence NOT achieved|eigenvalues not converged' "$1"
+    qe_output_success "$1"
 }
 
 function run_qe_fatband_calculation (){
@@ -65,6 +65,7 @@ function run_qe_fatband_calculation (){
     mkdir -p FATBAND || return 1
     directory="FATBAND/$calc_prefix"
     if ! mkdir -- "$directory" 2>/dev/null; then
+        echo " 已有 $directory，保留原文件，本次使用带独立后缀的新目录。"
         directory="$(mktemp -d -- "$directory.XXXXXXXX")" || return 1
     fi
     echo " Fatband 工作目录：$directory"
@@ -120,22 +121,5 @@ function qe_fatband_branch (){
         elif [ "$stage" = mesh_proj ]; then
             qbox_python -m qbox.io.fatband save-mesh "$directory" || return 1
         fi
-    done
-}
-
-
-# Resolve relative overrides from the project, before the CIF workflow changed directories.
-function qe_fatband_cif_pseudos (){
-    local result row symbol name
-    local -a rows
-    result="$(cd "$PWIN_SOC_PROJECT" && qbox_python -m qbox.io.fatband cif-pseudos \
-        "${QBOX_SOC_PSEUDO_DIR:-}" "$PWIN_SOC_INTERACTIVE" "${atmtype[@]:1:ntyp}")" || return 1
-    mapfile -t rows <<< "$result"
-    [ "${#rows[@]}" -eq "$((ntyp + 2))" ] || return 1
-    pwin_soc_dir="${rows[0]}"
-    pwin_soc_cutoff="${rows[1]}"
-    for row in "${rows[@]:2}"; do
-        read -r symbol name <<< "$row"
-        pwin_soc_files[$symbol]="$name"
     done
 }

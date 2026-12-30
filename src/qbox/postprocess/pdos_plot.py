@@ -148,7 +148,7 @@ def natural_key(text: str) -> list[object]:
 
 
 def orbital_key(label: str) -> tuple[str, int, str]:
-    element, orbital = label.split("_", 1)
+    element, orbital = label.rsplit("_", 1)
     return (element, ORBITAL_ORDER.get(orbital, 99), orbital)
 
 
@@ -163,18 +163,22 @@ def read_dos_file(path: Path) -> tuple[np.ndarray, np.ndarray]:
     if data.shape[1] < 2:
         raise ValueError(f"文件至少需要两列数据：{path}")
 
+    # sumpdos.x writes E,PDOS or E,PDOS_up,PDOS_down.
+    if data.shape[1] == 3:
+        return data[:, 0], data[:, 1] + data[:, 2]
     return data[:, 0], data[:, 1]
 
 
 def read_pdos_for_edge(path: Path) -> tuple[np.ndarray, np.ndarray]:
-    data = np.loadtxt(path, comments="#")
-    if data.ndim == 1:
-        data = data.reshape(1, -1)
-    if data.shape[1] >= 3:
-        return data[:, 0], data[:, 2]
-    if data.shape[1] >= 2:
-        return data[:, 0], data[:, 1]
-    raise ValueError(f"文件至少需要两列数据：{path}")
+    if not path.name.endswith(".pdos_tot"):
+        return read_dos_file(path)
+    data = np.loadtxt(path, comments="#", ndmin=2)
+    # projwfc.x totals end in one projected DOS column, or an up/down pair.
+    if data.shape[1] in (4, 5):
+        return data[:, 0], data[:, -2:].sum(axis=1)
+    if data.shape[1] in (2, 3):
+        return data[:, 0], data[:, -1]
+    raise ValueError(f"无法解析投影总态密度列：{path}")
 
 
 def read_edge_pdos_source(
@@ -390,7 +394,7 @@ def collect_files(input_dir: Path) -> tuple[list[tuple[str, Path]], list[tuple[s
             element_files.append((label, path))
             continue
 
-        match = re.fullmatch(r"([A-Za-z][A-Za-z0-9]*)_([A-Za-z0-9+-]+)\.dat", name)
+        match = re.fullmatch(r"([A-Za-z][A-Za-z0-9_]*)_([A-Za-z0-9+-]+)\.dat", name)
         if match:
             label = f"{match.group(1)}_{match.group(2)}"
             orbital_files.append((label, path))

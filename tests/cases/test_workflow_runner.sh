@@ -183,13 +183,14 @@ EOF_PW
 #!/usr/bin/env bash
 printf 'BANDS input <%s>\n' "${2-}"
 printf 'JOB DONE.\n'
-touch bands.dat.gnu
+mkdir -p BAND
+printf '0 0\n' >BAND/bands.dat.gnu
 EOF_BANDS
 cat >"$bin/projwfc.x" <<'EOF_PROJWFC'
 #!/usr/bin/env bash
 printf 'PROJWFC input <%s>\n' "${2-}"
 if [ "${QBOX_MOCK_FAIL_PROJWFC:-0}" = 1 ]; then exit 19; fi
-if [ "${2##*/}" = ldos.in ]; then touch sample.pdos.ldos_boxes; fi
+if [ "${2##*/}" = ldos.in ]; then printf '0 2 2 2\n' >sample.pdos.ldos_boxes; fi
 printf 'JOB DONE.\n'
 EOF_PROJWFC
     chmod +x "$bin/pw.x" "$bin/bands.x" "$bin/projwfc.x"
@@ -208,7 +209,7 @@ printf 'PW input <%s>\n' "$input"
 if [ -n "${QBOX_MOCK_FAIL_INPUT:-}" ] && [ "${input##*/}" = "$QBOX_MOCK_FAIL_INPUT" ]; then exit 17; fi
 case "$PWD/${input##*/}" in
     */Epsilon/*) mkdir -p tmp/sample.save ;;
-    */Polar/*) printf 'POLARIZATION CALCULATION\n' ;;
+    */Polar/*) printf 'POLARIZATION CALCULATION\n P = 0.1 (mod 1.0) C/m^2\n The polarization direction is: (1,0,0)\n' ;;
 esac
 printf 'number of electrons = 8.00\n'
 printf 'JOB DONE.\n'
@@ -217,7 +218,7 @@ EOF_OPTICAL_PW
 #!/usr/bin/env bash
 printf 'EPSILON input <%s>\n' "${2-}"
 if [ "${QBOX_MOCK_FAIL_EPSILON:-0}" = 1 ]; then exit 21; fi
-touch epsi_sample.dat epsr_sample.dat
+printf '0 0 0 0\n' | tee epsi_sample.dat >epsr_sample.dat
 printf 'JOB DONE.\n'
 EOF_EPSILON
     cp "$PROJECT_ROOT/tests/mocks/mpirun" "$bin/mpirun"
@@ -263,7 +264,7 @@ configure_epsilon_workflow_doubles() {
     qe_prompt_positive_int_default() { printf '%s\n' 2; }
     qe_prepare_epsilon_scf_input() { cp "$1" "$2"; }
     qe_prepare_epsilon_nscf_input() { cp "$1" "$2"; }
-    qe_write_epsilon_input_file() { : >"$1"; }
+    qe_write_epsilon_input_file() { echo "&inputpp prefix='$2' /" >"$1"; }
     qe_ensure_runtime_for() { return 0; }
 }
 
@@ -485,7 +486,7 @@ assert_band_stage_contract_error_propagates() {
     sandbox="$(new_sandbox)" || return 1
     mkdir -p "$sandbox/BAND"
     : >"$sandbox/sample.scf.in"
-    : >"$sandbox/BAND/sample.bands.in"
+    cp "$sandbox/sample.scf.in" "$sandbox/BAND/sample.bands.in"
     : >"$sandbox/BAND/bands.in"
     : >"$sandbox/BAND/bands.dat.gnu"
     (
@@ -535,7 +536,7 @@ test_band_workflow_preserves_commands_and_failure_short_circuit() {
     chmod +x "$bin/mpirun"
     mkdir -p "$sandbox/BAND"
     : >"$sandbox/sample.scf.in"
-    : >"$sandbox/BAND/sample.bands.in"
+    cp "$sandbox/sample.scf.in" "$sandbox/BAND/sample.bands.in"
     : >"$sandbox/BAND/bands.in"
     : >"$sandbox/commands.log"
     (
@@ -572,7 +573,7 @@ test_band_workflow_scf_failure_prevents_both_downstream_commands() {
     chmod +x "$bin/mpirun"
     mkdir -p "$sandbox/BAND"
     : >"$sandbox/sample.scf.in"
-    : >"$sandbox/BAND/sample.bands.in"
+    cp "$sandbox/sample.scf.in" "$sandbox/BAND/sample.bands.in"
     : >"$sandbox/BAND/bands.in"
     : >"$sandbox/commands.log"
     (
@@ -606,7 +607,7 @@ test_band_workflow_preserves_three_stage_success_summary() {
     chmod +x "$bin/mpirun"
     mkdir -p "$sandbox/BAND"
     : >"$sandbox/sample.scf.in"
-    : >"$sandbox/BAND/sample.bands.in"
+    cp "$sandbox/sample.scf.in" "$sandbox/BAND/sample.bands.in"
     : >"$sandbox/BAND/bands.in"
     : >"$sandbox/commands.log"
     (
@@ -639,7 +640,7 @@ test_band_workflow_preserves_all_skip_messages() {
     sandbox="$(new_sandbox)" || return 1
     mkdir -p "$sandbox/BAND"
     : >"$sandbox/sample.scf.in"
-    : >"$sandbox/BAND/sample.bands.in"
+    cp "$sandbox/sample.scf.in" "$sandbox/BAND/sample.bands.in"
     : >"$sandbox/BAND/bands.in"
     (
         cd "$sandbox" || exit 1
@@ -648,6 +649,8 @@ test_band_workflow_preserves_all_skip_messages() {
         qe_ask_recalculate_band_completed() { printf '%s\n' no; }
         qe_output_success_for_prefix() { return 0; }
         qe_band_pw_output_success() { return 0; }
+        printf '0 0\n' >BAND/bands.dat.gnu
+        qe_prompt_energy_reference() { echo fermi; }
         qe_bandsx_output_success() { return 0; }
         qe_embedded_plot_band() { return 0; }
         run_qe_band_calculation
@@ -890,12 +893,12 @@ test_polar_preserves_axis_order_headings_commands_and_summary() {
     assert_file_equals <(printf 'mpirun <-np> <2> <pw.x> <-in> <sample.scf.in>\nmpirun <-np> <2> <pw.x> <-in> <sample.polar-x.nscf.in>\nmpirun <-np> <2> <pw.x> <-in> <sample.polar-y.nscf.in>\nmpirun <-np> <2> <pw.x> <-in> <sample.polar-z.nscf.in>\n') "$sandbox/commands.log" \
         'polar stages did not preserve SCF, x, y, z order' || return 1
     assert_contains "$output" ' 2) cd Polar && mpirun -np 2 pw.x -in sample.polar-x.nscf.in 2>&1 | tee polar-x.out' || return 1
-    assert_contains "$output" ' x 方向极化是否计算成功：成功' || return 1
-    assert_contains "$output" ' y 方向极化是否计算成功：成功' || return 1
-    assert_contains "$output" ' z 方向极化是否计算成功：成功' || return 1
-    assert_contains "$output" ' x 方向：' || return 1
-    assert_contains "$output" ' y 方向：' || return 1
-    assert_contains "$output" ' z 方向：'
+    assert_contains "$output" ' gdir=1 极化是否计算成功：成功' || return 1
+    assert_contains "$output" ' gdir=2 极化是否计算成功：成功' || return 1
+    assert_contains "$output" ' gdir=3 极化是否计算成功：成功' || return 1
+    assert_contains "$output" ' gdir=1（polar-x.out）' || return 1
+    assert_contains "$output" ' gdir=2（polar-y.out）' || return 1
+    assert_contains "$output" ' gdir=3（polar-z.out）'
 }
 
 test_polar_axis_failure_keeps_other_axes_and_fails_result() {
@@ -914,9 +917,9 @@ test_polar_axis_failure_keeps_other_axes_and_fails_result() {
     ) >"$sandbox/output"
     [ "$?" -ne 0 ] || return 1
     output="$(cat "$sandbox/output")"
-    assert_contains "$output" ' x 方向极化是否计算成功：成功' || return 1
-    assert_contains "$output" ' y 方向极化是否计算成功：失败' || return 1
-    assert_contains "$output" ' z 方向极化是否计算成功：成功' || return 1
+    assert_contains "$output" ' gdir=1 极化是否计算成功：成功' || return 1
+    assert_contains "$output" ' gdir=2 极化是否计算成功：失败' || return 1
+    assert_contains "$output" ' gdir=3 极化是否计算成功：成功' || return 1
     assert_file_equals <(printf 'mpirun <-np> <2> <pw.x> <-in> <sample.scf.in>\nmpirun <-np> <2> <pw.x> <-in> <sample.polar-x.nscf.in>\nmpirun <-np> <2> <pw.x> <-in> <sample.polar-y.nscf.in>\nmpirun <-np> <2> <pw.x> <-in> <sample.polar-z.nscf.in>\n') "$sandbox/commands.log" \
         'polar axis failure changed execution of the other axes'
 }
@@ -1165,6 +1168,7 @@ configure_workflow_startup_case() {
         "$sandbox/PDOS/pdos.in" "$sandbox/LDOS/ldos.in" \
         "$sandbox/UNFOLD/sample.scf.in" "$sandbox/UNFOLD/sample.bands.in" "$sandbox/UNFOLD/unfold.in"
     printf 'sample\n' >"$sandbox/UNFOLD/unfold.prefix"
+    cp "$sandbox/sample.scf.in" "$sandbox/BAND/sample.bands.in"
     export PATH="$sandbox/bin:$PATH" QBOX_MOCK_COMMAND_LOG="$sandbox/commands.log"
     export QBOX_TEST_RECALC=no QBOX_MOCK_FAIL_INPUT=sample.scf.in
     : >"$sandbox/commands.log"
@@ -1177,7 +1181,13 @@ configure_workflow_startup_case() {
             export QBOX_MOCK_FAIL_INPUT=sample.epsilon.scf.in
             ;;
         polar) configure_polar_workflow_doubles ;;
+        unfold)
+            qe_unfold_validate_nc_pseudos() { return 0; }
+            qe_unfold_validate_pw_pair() { return 0; }
+            ;;
         effective_mass)
+            cp "$sandbox/sample.scf.in" "$sandbox/EM/sample.scf.in"
+            cp "$sandbox/sample.scf.in" "$sandbox/EM/sample.bands.in"
             qe_detect_prefix_for_em() { printf '%s\n' sample; }
             qe_prepare_em_source_inputs() { return 0; }
             qe_prepare_em_inputs() { return 0; }
@@ -1263,8 +1273,8 @@ assert_completed_workflow_skips_runtime_and_resources() {
     (
         configure_workflow_startup_case "$workflow" "$sandbox"
         cd "$sandbox" || exit 1
-        touch PDOS/ATOM_PDOS/raw-pdos PDOS/ATOM_PDOS/sample_tot.dat \
-            LDOS/sample.pdos.ldos_boxes.dat
+        touch PDOS/ATOM_PDOS/raw-pdos PDOS/ATOM_PDOS/sample_tot.dat
+        printf '0 2 2 2\n' >LDOS/sample.pdos.ldos_boxes.dat
         qe_output_success_for_prefix() { return 0; }
         qe_band_pw_output_success() { return 0; }
         qe_bandsx_output_success() { return 0; }
@@ -1274,6 +1284,12 @@ assert_completed_workflow_skips_runtime_and_resources() {
         qe_epsilon_nscf_success() { return 0; }
         qe_epsilon_output_success() { return 0; }
         qe_polar_output_success() { return 0; }
+        for axis in x y z; do
+            printf ' P = 0.0 (mod 1.0) C/m^2\n The polarization direction is: (1,0,0)\n' >"Polar/polar-$axis.out"
+        done
+        printf '0 0\n' >BAND/bands.dat.gnu
+        qe_prompt_energy_reference() { echo fermi; }
+        qe_embedded_plot_band() { return 0; }
         "run_qe_${workflow}_calculation"
     ) >"$sandbox/output" 2>&1 || {
         cat "$sandbox/output" >&2

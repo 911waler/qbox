@@ -25,7 +25,11 @@ def main(argv=None):
         if m:
             fermi = f"{(float(m.group(1)) + float(m.group(2))) / 2.0:.8f}"
 
-    fft = re.findall(r"FFT dimensions:\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)", text, re.I)
+    dimensions = r"FFT dimensions:\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)"
+    # projwfc_box uses dfftp (the dense density grid), not dffts.
+    fft = re.findall(r"Dense\s+grid:[^\n]*?" + dimensions, text, re.I)
+    if not fft:
+        fft = re.findall(dimensions, text, re.I)
     x = y = z = ""
     if fft:
         x, y, z = fft[-1]

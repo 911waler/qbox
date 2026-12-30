@@ -353,6 +353,24 @@ class TerminalTests(unittest.TestCase):
         self.finish()
         self.assertFalse((self.root / "FATBAND").exists())
 
+    def test_soc_library_is_fourth_choice_and_accepts_arrows(self):
+        script = """
+            source "$1"
+            mkdir -p QE/SOC
+            echo '<PP_HEADER element="C" has_so="T" relativistic="full"/>' >QE/SOC/C.upf
+            export QBOX_PSEUDO_ROOT="$PWD" QBOX_SOC_PSEUDO_DIR=""
+            declare -A pwin_soc_files=()
+            ntyp=1
+            atmtype[1]=C
+            qe_select_pseudolib || exit 1
+            echo "chosen:$pseudolib:${pwin_soc_files[C]}"
+        """
+        self.launch("bash", "-c", script, "test", ROOT / "qbox")
+        self.expect("全相对论 UPF")
+        os.write(self.master, b"\x1b[B" * 3 + b"\r")
+        self.expect("chosen:SOC:C.upf")
+        self.finish()
+
     def test_pw_sparse_functional_and_advanced_diagonalization(self):
         script = """
             source "$1"

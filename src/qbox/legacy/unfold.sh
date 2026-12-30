@@ -288,6 +288,13 @@ function run_qe_unfold_calculation (){
 	calc_prefix=`head -n 1 "$output_dir/unfold.prefix"`
 	scf_input="${calc_prefix}.scf.in"
 	bands_input="${calc_prefix}.bands.in"
+	qe_validate_calc_prefix "$calc_prefix" || return 1
+	(
+		cd "$output_dir" || exit 1
+		qe_unfold_validate_nc_pseudos "$scf_input" &&
+		qe_unfold_validate_nc_pseudos "$bands_input" &&
+		qe_unfold_validate_pw_pair "$scf_input" "$bands_input"
+	) || return 1
 	qe_ensure_runtime_for mpirun pw.x unfold.x || return 1
 	local mpi_resources
 	mpi_resources="$(qe_mpi_resource_context)"
@@ -300,6 +307,7 @@ function run_qe_unfold_calculation (){
 		qe_output_success scf.out &&
 		mpirun -np "$pw_threads" pw.x -in "$bands_input" 2>&1 | tee bands.out &&
 		qe_output_success bands.out &&
+		{ for value in enk.dat wnk.dat; do qe_backup_input "$value" || exit 1; done; } &&
 		mpirun -np "$unfold_threads" unfold.x -in unfold.in 2>&1 | tee unfold.out
 	)
 	status=$?
