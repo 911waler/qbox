@@ -19,7 +19,7 @@ function plot_qe_band (){
 
 	plot_scope=`qe_prompt_plot_data_scope "能带图"` || return $?
 	if [ "$plot_scope" == "calcdir" ]; then
-		calc_prefix=`qe_prompt_calc_prefix`
+		calc_prefix=`qe_prompt_calc_prefix` || return $?
 		bands_file="BAND/bands.dat.gnu"
 		if [ ! -f "$bands_file" ]; then
 			echo
@@ -64,8 +64,7 @@ function plot_qe_band (){
 	fi
 
 	echo
-	echo ' 请输入 pw.x bands 计算输入文件，用于读取高对称点标签。直接回车自动寻找包含 K_POINTS crystal_b 的 .in 文件。'
-	read band_input_file
+	qe_read_field band_input_file ' 请输入 pw.x bands 计算输入文件，用于读取高对称点标签。直接回车自动寻找包含 K_POINTS crystal_b 的 .in 文件。' || return $?
 	if [ -n "$band_input_file" ]; then
 		if [ ! -f "$band_input_file" ]; then
 			echo
@@ -76,8 +75,7 @@ function plot_qe_band (){
 	fi
 
 	echo
-	echo ' 请输入 bands.x 输出文件，用于读取高对称点横坐标。直接回车自动寻找 bands.out/band.out。'
-	read bands_output_file
+	qe_read_field bands_output_file ' 请输入 bands.x 输出文件，用于读取高对称点横坐标。直接回车自动寻找 bands.out/band.out。' || return $?
 	if [ -n "$bands_output_file" ]; then
 		if [ ! -f "$bands_output_file" ]; then
 			echo
@@ -88,8 +86,7 @@ function plot_qe_band (){
 	fi
 
 	echo
-	echo ' 请输入输出文件名前缀，直接回车使用 band_structure。'
-	read output_prefix
+	qe_read_field output_prefix ' 请输入输出文件名前缀，直接回车使用 band_structure。' || return $?
 	if [ -z "$output_prefix" ]; then
 		output_prefix="band_structure"
 	fi
@@ -122,6 +119,10 @@ function qe_prompt_plot_data_scope (){
 function qe_prompt_positive_int (){
 	local prompt value
 	prompt="$1"
+	if qe_use_terminal_menu; then
+		qbox_python -m qbox.terminal_menu --field "$prompt" '' positive
+		return $?
+	fi
 	while true; do
 		echo "$prompt" >&2
 		read -r value || return 1
@@ -188,6 +189,10 @@ function qe_prompt_positive_int_default (){
 	local prompt default_value value
 	prompt="$1"
 	default_value="$2"
+	if qe_use_terminal_menu; then
+		qbox_python -m qbox.terminal_menu --field "$prompt" "$default_value" positive
+		return $?
+	fi
 	while true; do
 		echo "$prompt" >&2
 		read -r value || return 1
@@ -207,6 +212,16 @@ function qe_prompt_calc_prefix (){
 	default_prefix=""
 	if [ -n "$fname1" ] && [ -f "$fname1" ]; then
 		default_prefix="$(qe_calc_prefix_from_path "$fname1")" || default_prefix=""
+	fi
+
+	if qe_use_terminal_menu; then
+		calc_prefix_input="${qe_menu_prefix:-}"
+		if [ -z "$calc_prefix_input" ]; then
+			qe_read_field calc_prefix_input '计算文件前缀' "$default_prefix" prefix || return $?
+		fi
+		qe_validate_calc_prefix "$calc_prefix_input" || return 1
+		printf '%s\n' "$calc_prefix_input"
+		return 0
 	fi
 
 	if [ -n "$default_prefix" ]; then

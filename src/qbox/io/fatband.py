@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import sys
 
+from ..terminal_menu import read_text
 from .fatband_soc import PseudoError, band_count, soc_pseudos, spin_variant
 from .kpath import load_qe_snapshot, reciprocal_lattice_vectors, segment_length_inverse_angstrom
 from .wannier_inputs import parse_namelists, rewrite_namelists
@@ -128,7 +129,7 @@ def prepare(directory, source, bands, pdos=False, mode="input", pseudo_dir="", i
             if not interactive:
                 raise ValueError(f"{exc}。请使用 --soc-pseudo-dir 或 QBOX_SOC_PSEUDO_DIR 指定赝势目录") from exc
             print(f" {exc}")
-            selected = input(" 请输入每个元素仅含一个全相对论 UPF 的目录：").strip()
+            selected = read_text(" 请输入每个元素仅含一个全相对论 UPF 的目录：", input_fn=input, cancel="").strip()
             if not selected:
                 raise
             text = soc_pseudos(text, settings, selected)

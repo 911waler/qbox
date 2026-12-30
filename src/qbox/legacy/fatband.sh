@@ -11,8 +11,7 @@ function run_qe_fatband_calculation (){
     local bands_input="${QBOX_FATBAND_BANDS:-}" candidate
 
     if [ -z "$source_file" ]; then
-        echo ' 请输入 SCF 输入文件或 CIF 文件名。'
-        IFS= read -r source_file || return 1
+        qe_read_field source_file ' 请输入 SCF 输入文件或 CIF 文件名。' || return $?
     fi
     [ -f "$source_file" ] || { echo " 错误：找不到输入文件 $source_file" >&2; return 1; }
     calc_prefix="$(qe_calc_prefix_from_path "$source_file")" || return 1
@@ -46,7 +45,7 @@ function run_qe_fatband_calculation (){
     fi
     if [ -z "$processes" ]; then
         qe_report_compute_resources
-        processes="$(qe_prompt_positive_int_default ' 请输入 pw.x 和 projwfc.x 的 MPI 进程数 [回车 1]。' 1)" || return 1
+        processes="$(qe_prompt_positive_int_default ' 请输入 pw.x 和 projwfc.x 的 MPI 进程数 [回车 1]。' 1)" || return $?
     fi
     [[ "$processes" =~ ^[1-9][0-9]*$ ]] || return 1
 

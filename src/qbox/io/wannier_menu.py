@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import sys
 
-from ..terminal_menu import choose, enabled, numbered
+from ..terminal_menu import choose, enabled, numbered, read_text
 from .wannier_cif import generate_scf_from_cif
 from .wannier_sources import find_existing_qe
 from .wannier_help import FIELD_HELP
@@ -255,7 +255,10 @@ def _edit(mapping, key, label, field, input_fn, output, origin='用户输入'):
     clear = ('；- 恢复默认' if field.get('default') is not None and 'clear_value' not in field else '；- 清空') if clearable else ''
     while True:
         unit = f'{suffix.strip()}；' if suffix else ''
-        answer = input_fn(f'输入（{unit}{keep}{clear}；b 返回）：').strip()
+        prompt = f'输入（{unit}{keep}{clear}；b 返回）：'
+        if enabled(input_fn):
+            prompt = f'{label}  {_setting(mapping, key, field)}   {formats.get(field.get("type"), "")}   {prompt}'
+        answer = read_text(prompt, input_fn=input_fn, cancel='b').strip()
         if answer == 'b':
             return False
         if answer == '-' and clearable:
@@ -492,7 +495,7 @@ def _edit_output_source(config, input_fn, output):
     """Save a manual path for prepare, or request discovery after path edits."""
     from .wannier_output_defaults import clear_output
     output('\nSCF/NSCF 输出：' + _setting(config, 'source_output'))
-    answer = input_fn('输出路径（回车保留或自动识别；a 重新识别；- 不读取；b 返回）：').strip()
+    answer = read_text('输出路径（回车保留或自动识别；a 重新识别；- 不读取；b 返回）：', input_fn=input_fn, cancel='b').strip()
     if answer == 'b':
         return None
     if answer == 'a':
@@ -517,7 +520,7 @@ def _sources(config, input_fn, output):
         output('来源：CIF 结构或 QE SCF/NSCF 输入文件。')
     else:
         output('来源：已有 .win 文件。')
-    answer = input_fn(f'来源文件路径 [当前：{_value(config.get("source") or config.get("structure_source"))}]（回车保留；b 返回）：').strip()
+    answer = read_text(f'来源文件路径 [当前：{_value(config.get("source") or config.get("structure_source"))}]（回车保留；b 返回）：', input_fn=input_fn, cancel='b').strip()
     if answer == 'b':
         return
     same_source = bool(answer and any(
@@ -596,7 +599,10 @@ def _path_editor(input_fn, output):
     output('回车保存；b 取消。')
     segments = []
     while True:
-        answer = input_fn(f'路径段 {len(segments) + 1}：').strip()
+        prompt = f'路径段 {len(segments) + 1}：'
+        if enabled(input_fn):
+            prompt += '起点标签 kx ky kz 终点标签 kx ky kz（回车保存，Esc 取消）'
+        answer = read_text(prompt, input_fn=input_fn, cancel='b').strip()
         if answer == 'b':
             return None
         if not answer:
@@ -713,7 +719,7 @@ def _parameters(config, input_fn, output):
                 from .wannier_output_defaults import mark_manual
                 answers = []
                 def read_parameter(prompt):
-                    answer = input_fn(prompt)
+                    answer = read_text(prompt, input_fn=input_fn, cancel='b')
                     answers.append(answer.strip())
                     return answer
                 if _edit(parameters, key, FIELD_HELP[key]['label'], {**field, 'clearable': True},
@@ -906,7 +912,7 @@ def edit_projections(config, target, input_fn, output):
                 index = selected['index']
             location = parsed.species[index - 1] if choice == '1' else f'atom:{index}'
             output('轨道：s、p、d、f、sp、sp2、sp3、sp3d、sp3d2；多组以分号分隔。')
-            orbitals = input_fn('轨道组合（b 返回）：').strip()
+            orbitals = read_text('轨道组合（b 返回）：', input_fn=input_fn, cancel='b').strip()
             if orbitals == 'b':
                 continue
             line = f'{location}:{orbitals}'
@@ -919,7 +925,7 @@ def edit_projections(config, target, input_fn, output):
                 line += '(' + components['components'] + ')'
         elif choice == '3':
             output('格式：Si:s;p、atom:1:d 或 f=0,0,0:s。')
-            line = input_fn('投影表达式（b 返回）：').strip()
+            line = read_text('投影表达式（b 返回）：', input_fn=input_fn, cancel='b').strip()
             if line == 'b':
                 continue
         else:
@@ -959,7 +965,7 @@ def _window_reference(windows, input_fn, output):
     draft = copy.deepcopy(windows)
     fermi_answers = []
     def read_fermi(prompt):
-        answer = input_fn(prompt)
+        answer = read_text(prompt, input_fn=input_fn, cancel='b')
         fermi_answers.append(answer.strip())
         return answer
     old_reference = draft.get('reference', 'absolute')

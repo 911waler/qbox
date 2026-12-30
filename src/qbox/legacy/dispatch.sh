@@ -123,6 +123,23 @@ function qe_use_terminal_menu (){
     [[ -t 0 && "${qe_menu_terminal:-}" != 0 && ( -t 1 || "${qe_menu_terminal:-}" == 1 ) && -t 2 && -n "${TERM:-}" && "$TERM" != dumb && "${QBOX_MENU:-}" != plain ]]
 }
 
+# Free-form answers share the menu renderer. The caller can use the status
+# (125 for Esc) even when the answer is captured in a command substitution.
+function qe_read_field (){
+    local field_dest="$1" field_prompt="$2" field_default="${3-}" field_kind="${4:-text}" field_answer
+    if qe_use_terminal_menu; then
+        field_answer="$(qbox_python -m qbox.terminal_menu --field "$field_prompt" "$field_default" "$field_kind")" || return $?
+        printf -v "$field_dest" '%s' "$field_answer"
+    else
+        echo "$field_prompt"
+        if [ "$field_kind" = "optional" ]; then
+            read -r "$field_dest" || printf -v "$field_dest" '%s' ''
+        else
+            read -r "$field_dest"
+        fi
+    fi
+}
+
 # Each parameter page builds its rows in the scope of the calling workflow.
 function qe_menu_row (){
     qe_rows+=("$1")
@@ -377,8 +394,7 @@ function qe_action_pdos (){
 
 function qbox_require_pw_input (){
 	while [ -z "${fname1-}" ]; do
-		echo ' 请输入 pw.x 输入文件名。'
-		read -r fname1 || return 1
+		qe_read_field fname1 ' 请输入 pw.x 输入文件名。' || return $?
 	done
 	if [ ! -f "$fname1" ] || [ -L "$fname1" ] || \
 		! grep -q '&CONTROL' "$fname1" || \
@@ -425,11 +441,16 @@ function qe_dispatch_action (){
 }
 
 function qe_main_loop (){
-	local status selection
+	local status selection response default_prefix qe_menu_prefix
 	while true; do
 		QE_RETURN_TO_MAIN=0
 		if qe_use_terminal_menu; then
-			selection="$(qbox_python -m qbox.terminal_menu)" || return $?
+			default_prefix=""
+			if [ -f "${fname1:-}" ]; then
+				default_prefix="$(qe_calc_prefix_from_path "$fname1")" || default_prefix=""
+			fi
+			response="$(qbox_python -m qbox.terminal_menu --tasks "$default_prefix" "${QE_PDOS_BATCH_MODE:-0}")" || return $?
+			IFS=$'\t' read -r selection qe_menu_prefix <<< "$response"
 			[ -n "$selection" ] || return 0
 			qe_dispatch_action "$selection"
 		else
@@ -444,7 +465,7 @@ function qe_main_loop (){
 }
 
 function qe_main (){
-	local invocation_first invocation_second qe_menu_terminal
+	local invocation_first invocation_second qe_menu_terminal qe_menu_prefix="" status
 	# Some workflows capture a choice with $(...). Keep the entry point's TTY state.
 	if qe_use_terminal_menu; then qe_menu_terminal=1; else qe_menu_terminal=0; fi
 	qe_install_cleanup_traps
@@ -460,7 +481,9 @@ function qe_main (){
 	fi
 	if qe_detect_direct_action; then
 		qe_dispatch_action "$QE_DIRECT_ACTION"
-		return $?
+		status=$?
+		if [ "$status" = 125 ] && qe_use_terminal_menu; then return 0; fi
+		return "$status"
 	fi
 	qe_main_loop
 }

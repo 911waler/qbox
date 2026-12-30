@@ -103,32 +103,28 @@ function qe_extract_unfold_band_edges (){
 	reference_value="${QE_UNFOLD_EDGE_REFERENCE_ENERGY:-}"
 	while ! echo "$reference_value" | awk 'NF==1 && $1 ~ /^[-+]?[0-9]*\.?[0-9]+([eE][-+]?[0-9]+)?$/ {exit 0} {exit 1}'; do
 		if [ "$reference_mode" == "relative" ]; then
-			echo ' 请输入分界能量 E-EF，单位 eV；直接回车使用 0 eV。'
+			qe_read_field reference_value ' 请输入分界能量 E-EF，单位 eV；直接回车使用 0 eV。' 0 || return $?
 		else
-			echo ' 请输入 QE 绝对分界能量，单位 eV。'
+			qe_read_field reference_value ' 请输入 QE 绝对分界能量，单位 eV。' || return $?
 		fi
-		read reference_value
 		[ -z "$reference_value" ] && [ "$reference_mode" == "relative" ] && reference_value="0"
 	done
 
 	weight_threshold="${QE_UNFOLD_EDGE_WEIGHT_THRESHOLD:-}"
 	while ! echo "$weight_threshold" | awk 'NF==1 && $1 ~ /^[0-9]*\.?[0-9]+([eE][-+]?[0-9]+)?$/ && $1 >= 0 && $1 <= 1 {exit 0} {exit 1}'; do
-		echo ' 请输入全局归一化展开权重阈值 0-1；直接回车使用 0（不过滤）。'
-		read weight_threshold
+		qe_read_field weight_threshold ' 请输入全局归一化展开权重阈值 0-1；直接回车使用 0（不过滤）。' || return $?
 		[ -z "$weight_threshold" ] && weight_threshold="0"
 	done
 
 	energy_tolerance="${QE_UNFOLD_EDGE_ENERGY_TOLERANCE:-}"
 	while ! echo "$energy_tolerance" | awk 'NF==1 && $1 ~ /^[0-9]*\.?[0-9]+([eE][-+]?[0-9]+)?$/ && $1 > 0 {exit 0} {exit 1}'; do
-		echo ' 请输入分界能量容差，单位 eV；直接回车使用 1e-6。'
-		read energy_tolerance
+		qe_read_field energy_tolerance ' 请输入分界能量容差，单位 eV；直接回车使用 1e-6。' || return $?
 		[ -z "$energy_tolerance" ] && energy_tolerance="1e-6"
 	done
 
 	plot_window="${QE_UNFOLD_EDGE_PLOT_WINDOW:-}"
 	while ! echo "$plot_window" | awk 'NF==1 && $1 ~ /^[0-9]*\.?[0-9]+([eE][-+]?[0-9]+)?$/ && $1 > 0 {exit 0} {exit 1}'; do
-		echo ' 请输入总能带图在分界能量上下的显示范围，单位 eV；直接回车使用 5。'
-		read plot_window
+		qe_read_field plot_window ' 请输入总能带图在分界能量上下的显示范围，单位 eV；直接回车使用 5。' || return $?
 		[ -z "$plot_window" ] && plot_window="5"
 	done
 
@@ -208,11 +204,11 @@ function qe_generate_unfold_inputs (){
 			' 6) 取消' || return $?
 		case "$choice" in
 			0) break ;;
-			1) echo ' 请输入母相原胞 CIF/VASP：'; read -r value || return 1; [ -n "$value" ] && primitive_cif="$value" ;;
-			2) echo ' 请输入 pure 超胞 CIF/VASP：'; read -r value || return 1; [ -n "$value" ] && pristine_supercell_cif="$value" ;;
-			3) echo ' 请输入掺杂/缺陷超胞 CIF/VASP：'; read -r value || return 1; [ -n "$value" ] && defect_supercell_cif="$value" ;;
-			4) echo ' 请输入计算前缀：'; read -r value || return 1; if [ -n "$value" ] && qe_validate_calc_prefix "$value"; then calc_prefix="$value"; fi ;;
-			5) echo ' 请输入目标 K 点间距，单位 1/Angstrom：'; read -r value || return 1; echo "$value" | awk 'NF==1&&$1~/^[0-9]+([.][0-9]+)?$/&&$1>0{exit 0}{exit 1}' && k_spacing="$value" ;;
+			1) qe_read_field value ' 请输入母相原胞 CIF/VASP：' || { [ "$?" = 125 ] && continue; return 1; }; [ -n "$value" ] && primitive_cif="$value" ;;
+			2) qe_read_field value ' 请输入 pure 超胞 CIF/VASP：' || { [ "$?" = 125 ] && continue; return 1; }; [ -n "$value" ] && pristine_supercell_cif="$value" ;;
+			3) qe_read_field value ' 请输入掺杂/缺陷超胞 CIF/VASP：' || { [ "$?" = 125 ] && continue; return 1; }; [ -n "$value" ] && defect_supercell_cif="$value" ;;
+			4) qe_read_field value ' 请输入计算前缀：' || { [ "$?" = 125 ] && continue; return 1; }; if [ -n "$value" ] && qe_validate_calc_prefix "$value"; then calc_prefix="$value"; fi ;;
+			5) qe_read_field value ' 请输入目标 K 点间距，单位 1/Angstrom：' || { [ "$?" = 125 ] && continue; return 1; }; echo "$value" | awk 'NF==1&&$1~/^[0-9]+([.][0-9]+)?$/&&$1>0{exit 0}{exit 1}' && k_spacing="$value" ;;
 			6) return 1 ;;
 			*) echo ' 请输入 0-6。' ;;
 		esac
@@ -294,8 +290,8 @@ function run_qe_unfold_calculation (){
 	bands_input="${calc_prefix}.bands.in"
 	qe_ensure_runtime_for mpirun pw.x unfold.x || return 1
 	qe_report_compute_resources
-	pw_threads=`qe_prompt_positive_int_default ' 请输入 SCF/bands 的 MPI 进程数，直接回车使用 16。' 16` || return 1
-	unfold_threads=`qe_prompt_positive_int_default ' 请输入 unfold.x 的 MPI 进程数，直接回车使用 16。' 16` || return 1
+	pw_threads=`qe_prompt_positive_int_default ' 请输入 SCF/bands 的 MPI 进程数，直接回车使用 16。' 16` || return $?
+	unfold_threads=`qe_prompt_positive_int_default ' 请输入 unfold.x 的 MPI 进程数，直接回车使用 16。' 16` || return $?
 	(
 		cd "$output_dir" || exit 1
 		set -o pipefail

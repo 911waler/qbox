@@ -9,18 +9,16 @@ function pwin (){
 #check the input file
 if [ -z "$fname1" ]; then
     echo
-    echo ' 请输入结构文件，例如 .cif、.vasp 或 .gjf。'
-    if ! read -r fname1; then
-        qe_release_structure_context_with_status 1
+    qe_read_field fname1 ' 请输入结构文件，例如 .cif、.vasp 或 .gjf。' || {
+        qe_release_structure_context_with_status "$?"
         return $?
-    fi
+    }
     while [ -z "$fname1" ]; do
         echo
-        echo ' 请输入结构文件，例如 .cif、.vasp 或 .gjf。'
-        if ! read -r fname1; then
-            qe_release_structure_context_with_status 1
+        qe_read_field fname1 ' 请输入结构文件，例如 .cif、.vasp 或 .gjf。' || {
+            qe_release_structure_context_with_status "$?"
             return $?
-        fi
+        }
     done
     qe_set_input_path "$fname1" || {
         qe_release_structure_context_with_status 1
@@ -222,18 +220,16 @@ while [[ "$pwin_arg" != "14" ]]; do
             qe_pwin_menu
             ;;
 		"8")
-			echo ' K 点网格（例如 2,2,1；Gamma 单点输入 gamma）：'
-			if ! read -r value; then
-				qe_release_structure_context_with_status 1
+			qe_read_field value ' K 点网格（例如 2,2,1；Gamma 单点输入 gamma）：' || {
+				qe_release_structure_context_with_status "$?"
 				return $?
-			fi
+			}
 			while [ -z "$value" ]; do
 					echo
-					echo '  请重新输入三个方向的 K 点网格，例如 2,2,1'
-					if ! read -r value; then
-						qe_release_structure_context_with_status 1
+					qe_read_field value '  请重新输入三个方向的 K 点网格，例如 2,2,1' || {
+						qe_release_structure_context_with_status "$?"
 						return $?
-					fi
+					}
 			done
 
 			if [ "$value" = "gamma" ];
@@ -251,11 +247,10 @@ while [[ "$pwin_arg" != "14" ]]; do
 			qe_pwin_menu
 			;;
 		"9")
-			echo ' 能带数 nbnd（例如 50；回车使用 pw.x 默认值）：'
-			if ! read -r nbnd; then
-				qe_release_structure_context_with_status 1
+			qe_read_field nbnd ' 能带数 nbnd（例如 50；回车使用 pw.x 默认值）：' || {
+				qe_release_structure_context_with_status "$?"
 				return $?
-			fi
+			}
 			if [ -z "$nbnd" ]; then nbnd='Default'; fi
 			echo '完成！'
 			qe_pwin_menu
@@ -303,11 +298,10 @@ while [[ "$pwin_arg" != "14" ]]; do
 			fi
 			case "$value" in
 				1)
-					echo " 请输入每段高对称路径的插值点数。直接回车使用：${band_kpath_points}"
-					if ! read -r value; then
-						qe_release_structure_context_with_status 1
+					qe_read_field value " 请输入每段高对称路径的插值点数。直接回车使用：${band_kpath_points}" || {
+						qe_release_structure_context_with_status "$?"
 						return $?
-					fi
+					}
 					if [ -n "$value" ]; then
 						if echo "$value" | awk 'NF==1 && $1 ~ /^[0-9]+$/ && $1 > 0 {exit 0} {exit 1}'; then
 							band_kpath_points="$value"
@@ -318,12 +312,11 @@ while [[ "$pwin_arg" != "14" ]]; do
 					band_kpath_mode='fixed'
 					;;
 				2)
-					echo " 请输入目标 K 点间距，单位 1/Angstrom。直接回车使用：${band_kpath_spacing}"
 					echo ' 例如 0.02 较细，0.03-0.05 较快；每段点数会按倒空间路径长度自动取整。'
-					if ! read -r value; then
-						qe_release_structure_context_with_status 1
+					qe_read_field value " 请输入目标 K 点间距，单位 1/Angstrom。直接回车使用：${band_kpath_spacing}" || {
+						qe_release_structure_context_with_status "$?"
 						return $?
-					fi
+					}
 					if [ -n "$value" ]; then
 						if echo "$value" | awk 'NF==1 && $1 ~ /^[0-9]+([.][0-9]+)?$/ && $1 > 0 {exit 0} {exit 1}'; then
 							band_kpath_spacing="$value"
@@ -449,8 +442,7 @@ function qe_pwin_advanced_menu (){
 						qe_read_choice iatmtype "$mag_type_choices" ' 请输入有效的原子类型编号，或 q 返回。' || return 1
 						[ "$iatmtype" = q ] && break
 					fi
-					echo ' 请输入磁矩，例如 0.5'
-					read -r magval || return 1
+					qe_read_field magval ' 请输入磁矩，例如 0.5' || { [ "$?" = 125 ] && continue; return 1; }
 					magarr[$iatmtype]=$magval
 				done
 				;;
@@ -499,8 +491,7 @@ function qe_pwin_advanced_menu (){
 						;;
 					2)
 						if [ "$pwin_diagonalization" == "cg" ]; then
-							echo " 请输入 diago_cg_maxiter，正整数。直接回车保留当前值 ${pwin_diago_cg_maxiter}。"
-							read -r value || return 1
+							qe_read_field value " 请输入 diago_cg_maxiter，正整数。直接回车保留当前值 ${pwin_diago_cg_maxiter}。" || { [ "$?" = 125 ] && continue; return 1; }
 							if [ -n "$value" ]; then
 								if echo "$value" | awk 'NF==1 && $1 ~ /^[0-9]+$/ && $1 > 0 {exit 0} {exit 1}'; then
 									pwin_diago_cg_maxiter="$value"
@@ -509,8 +500,7 @@ function qe_pwin_advanced_menu (){
 								fi
 							fi
 						else
-							echo " 请输入 diago_david_ndim，正整数且至少为 2。直接回车保留当前值 ${pwin_diago_david_ndim}。"
-							read -r value || return 1
+							qe_read_field value " 请输入 diago_david_ndim，正整数且至少为 2。直接回车保留当前值 ${pwin_diago_david_ndim}。" || { [ "$?" = 125 ] && continue; return 1; }
 							if [ -n "$value" ]; then
 								if echo "$value" | awk 'NF==1 && $1 ~ /^[0-9]+$/ && $1 >= 2 {exit 0} {exit 1}'; then
 									pwin_diago_david_ndim="$value"
@@ -527,8 +517,7 @@ function qe_pwin_advanced_menu (){
 			7)
 				if [ "$rtask" == "energy" ] || [ "$rtask" == "energy+force+stress" ]; then
 					echo
-					echo " 请输入 SCF conv_thr，例如 1.D-8。直接回车保留当前值 ${pwin_scf_conv_thr}。"
-					read -r value || return 1
+					qe_read_field value " 请输入 SCF conv_thr，例如 1.D-8。直接回车保留当前值 ${pwin_scf_conv_thr}。" || { [ "$?" = 125 ] && continue; return 1; }
 					if [ -n "$value" ]; then
 						if echo "$value" | awk 'NF==1 && $1 ~ /^([0-9]+([.][0-9]*)?|[.][0-9]+)([dDeE][-+]?[0-9]+)?$/ {exit 0} {exit 1}'; then
 							pwin_scf_conv_thr="$value"
@@ -554,8 +543,7 @@ function qe_pwin_advanced_menu (){
 							done
 							;;
 						2)
-							echo " 请输入 diago_thr_init，例如 1.D-8。直接回车保留当前值 ${pwin_diago_thr_init}。"
-							read -r value || return 1
+							qe_read_field value " 请输入 diago_thr_init，例如 1.D-8。直接回车保留当前值 ${pwin_diago_thr_init}。" || { [ "$?" = 125 ] && continue; return 1; }
 							if [ -n "$value" ]; then
 								if echo "$value" | awk 'NF==1 && $1 ~ /^([0-9]+([.][0-9]*)?|[.][0-9]+)([dDeE][-+]?[0-9]+)?$/ {exit 0} {exit 1}'; then
 									pwin_diago_thr_init="$value"
@@ -622,8 +610,7 @@ function qe_pwin_cutoff_menu (){
 			"3) 恢复赝势推荐值 ecutwfc=$pwin_default_ecutwfc，ecutrho=$pwin_default_ecutrho" '4) 返回' || return $?
 		case "$cutoff_choice" in
 			1)
-				echo " 请输入 ecutwfc，单位 Ry。直接回车保留当前值 ${pwin_current_ecutwfc}。"
-				read -r cutoff_value || return 1
+				qe_read_field cutoff_value " 请输入 ecutwfc，单位 Ry。直接回车保留当前值 ${pwin_current_ecutwfc}。" || { [ "$?" = 125 ] && continue; return 1; }
 				if [ -n "$cutoff_value" ]; then
 					if echo "$cutoff_value" | awk 'NF==1 && $1 ~ /^[0-9]+([.][0-9]+)?$/ && $1 > 0 {exit 0} {exit 1}'; then
 						pwin_ecutwfc_override="$cutoff_value"
@@ -633,8 +620,7 @@ function qe_pwin_cutoff_menu (){
 				fi
 				;;
 			2)
-				echo " 请输入 ecutrho，单位 Ry。直接回车保留当前值 ${pwin_current_ecutrho}。"
-				read -r cutoff_value || return 1
+				qe_read_field cutoff_value " 请输入 ecutrho，单位 Ry。直接回车保留当前值 ${pwin_current_ecutrho}。" || { [ "$?" = 125 ] && continue; return 1; }
 				if [ -n "$cutoff_value" ]; then
 					if echo "$cutoff_value" | awk 'NF==1 && $1 ~ /^[0-9]+([.][0-9]+)?$/ && $1 > 0 {exit 0} {exit 1}'; then
 						pwin_ecutrho_override="$cutoff_value"

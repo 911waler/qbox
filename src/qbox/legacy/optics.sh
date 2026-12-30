@@ -68,7 +68,7 @@ function plot_qe_epsilon (){
 		return 1
 	fi
 
-	calc_prefix=`qe_prompt_calc_prefix`
+	calc_prefix=`qe_prompt_calc_prefix` || return $?
 	found_prefix=`qe_find_epsilon_plot_data_in_dir "$epsilon_dir" "$calc_prefix"`
 	if [ -z "$found_prefix" ]; then
 		echo
@@ -105,8 +105,7 @@ function plot_qe_epsilon (){
 	if [ "$kind" == "absorptance" ]; then
 		echo
 		echo ' 吸收率公式 A=1-exp(-alpha*d) 需要样品厚度 d，并忽略界面反射和多重反射。'
-		echo ' 请输入样品厚度，单位 nm。直接回车使用 100。'
-		read thickness_input
+		qe_read_field thickness_input ' 请输入样品厚度，单位 nm。直接回车使用 100。' || return $?
 		if echo "$thickness_input" | awk 'NF==1 && $1 ~ /^[0-9]+([.][0-9]+)?$/ && $1 > 0 {exit 0} {exit 1}'; then
 			thickness_nm="$thickness_input"
 		fi
@@ -669,27 +668,27 @@ function qe_epsilon_settings_menu (){
 				;;
 			"2")
 				echo
-				epsilon_kfactor=`qe_prompt_positive_int_default " NSCF K 点加密倍数 [当前 ${epsilon_kfactor}，回车保留]：" "$epsilon_kfactor"`
+				epsilon_kfactor=`qe_prompt_positive_int_default " NSCF K 点加密倍数 [当前 ${epsilon_kfactor}，回车保留]：" "$epsilon_kfactor"` || return $?
 				;;
 			"3")
 				echo
 				echo " 当前 nbnd 推荐倍数：number of electrons × ${epsilon_nbnd_factor}"
-				echo " 请输入倍数。直接回车使用：${epsilon_nbnd_factor}"
-				read value
+				qe_read_field value " 请输入倍数。直接回车使用：${epsilon_nbnd_factor}" || return $?
 				if echo "$value" | awk 'NF==1 && $1 ~ /^[0-9]+([.][0-9]+)?$/ && $1 > 0 {exit 0} {exit 1}'; then epsilon_nbnd_factor="$value"; fi
 				;;
 			"4")
 				echo
-				epsilon_intersmear=`qe_prompt_default " 带间展宽 intersmear (eV) [当前 ${epsilon_intersmear}，回车保留]：" "$epsilon_intersmear"`
+				epsilon_intersmear=`qe_prompt_default " 带间展宽 intersmear (eV) [当前 ${epsilon_intersmear}，回车保留]：" "$epsilon_intersmear"` || return $?
 				;;
 			"5")
 				echo
-				epsilon_intrasmear=`qe_prompt_default " 带内展宽 intrasmear (eV) [当前 ${epsilon_intrasmear}，回车保留]：" "$epsilon_intrasmear"`
+				epsilon_intrasmear=`qe_prompt_default " 带内展宽 intrasmear (eV) [当前 ${epsilon_intrasmear}，回车保留]：" "$epsilon_intrasmear"` || return $?
 				;;
 			"6")
 				echo
-				echo " 能量范围 wmin wmax (eV) [当前 ${epsilon_wmin} ${epsilon_wmax}，回车保留]："
-				read value wmax_input
+				local energy_range
+				qe_read_field energy_range " 能量范围 wmin wmax (eV) [当前 ${epsilon_wmin} ${epsilon_wmax}，回车保留]：" || return $?
+				read -r value wmax_input <<< "$energy_range"
 				if [ -n "$value" ] && [ -n "$wmax_input" ]; then
 					epsilon_wmin="$value"
 					epsilon_wmax="$wmax_input"
@@ -697,7 +696,7 @@ function qe_epsilon_settings_menu (){
 				;;
 			"7")
 				echo
-				epsilon_nw=`qe_prompt_positive_int_default " 能量网格点数 nw [当前 ${epsilon_nw}，回车保留]：" "$epsilon_nw"`
+				epsilon_nw=`qe_prompt_positive_int_default " 能量网格点数 nw [当前 ${epsilon_nw}，回车保留]：" "$epsilon_nw"` || return $?
 				;;
 			"8")
 				return 1
@@ -718,7 +717,7 @@ function run_qe_epsilon_calculation (){
 	local old_pwin_default_pseudolib stage_rc
 
 	echo
-	calc_prefix=`qe_prompt_calc_prefix`
+	calc_prefix=`qe_prompt_calc_prefix` || return $?
 	base_scf="${calc_prefix}.scf.in"
 	mkdir -p Epsilon
 	scf_input="Epsilon/${calc_prefix}.epsilon.scf.in"
@@ -731,6 +730,7 @@ function run_qe_epsilon_calculation (){
 		old_pwin_default_pseudolib="$PWIN_DEFAULT_PSEUDOLIB"
 		PWIN_DEFAULT_PSEUDOLIB="PD04"
 		qe_generate_pwin_for_task "$calc_prefix" "energy" "$base_scf" || {
+			[ "$?" != 125 ] || return 125
 			PWIN_DEFAULT_PSEUDOLIB="$old_pwin_default_pseudolib"
 			echo ' 错误：SCF 输入文件生成失败。'
 			return 1
@@ -784,13 +784,13 @@ function run_qe_epsilon_calculation (){
 		recommended_nscf_threads=`qe_recommend_pw_threads "$calc_prefix" "nscf"`
 		atom_count=`qe_estimate_atom_count "$calc_prefix"`
 		if [ -n "$atom_count" ]; then
-			scf_threads=`qe_prompt_positive_int_default " optical SCF pw.x MPI 进程数 N1 [原子数 ${atom_count}，回车 ${recommended_scf_threads}]：" "$recommended_scf_threads"` || return 1
-			nscf_threads=`qe_prompt_positive_int_default " optical NSCF pw.x MPI 进程数 N2 [原子数 ${atom_count}，回车 ${recommended_nscf_threads}]：" "$recommended_nscf_threads"` || return 1
+			scf_threads=`qe_prompt_positive_int_default " optical SCF pw.x MPI 进程数 N1 [原子数 ${atom_count}，回车 ${recommended_scf_threads}]：" "$recommended_scf_threads"` || return $?
+			nscf_threads=`qe_prompt_positive_int_default " optical NSCF pw.x MPI 进程数 N2 [原子数 ${atom_count}，回车 ${recommended_nscf_threads}]：" "$recommended_nscf_threads"` || return $?
 		else
-			scf_threads=`qe_prompt_positive_int_default " optical SCF pw.x MPI 进程数 N1 [回车 ${recommended_scf_threads}]：" "$recommended_scf_threads"` || return 1
-			nscf_threads=`qe_prompt_positive_int_default " optical NSCF pw.x MPI 进程数 N2 [回车 ${recommended_nscf_threads}]：" "$recommended_nscf_threads"` || return 1
+			scf_threads=`qe_prompt_positive_int_default " optical SCF pw.x MPI 进程数 N1 [回车 ${recommended_scf_threads}]：" "$recommended_scf_threads"` || return $?
+			nscf_threads=`qe_prompt_positive_int_default " optical NSCF pw.x MPI 进程数 N2 [回车 ${recommended_nscf_threads}]：" "$recommended_nscf_threads"` || return $?
 		fi
-		epsilon_threads=`qe_prompt_positive_int_default ' 请输入 epsilon.x 使用的 MPI 进程数 N3。直接回车使用 16。' '16'` || return 1
+		epsilon_threads=`qe_prompt_positive_int_default ' 请输入 epsilon.x 使用的 MPI 进程数 N3。直接回车使用 16。' '16'` || return $?
 	fi
 
 	echo
@@ -900,13 +900,14 @@ function run_qe_polar_calculation (){
 	local nppstr kfactor axis gdir infile outfile status_var polar_nelec stage_rc
 
 	echo
-	calc_prefix=`qe_prompt_calc_prefix`
+	calc_prefix=`qe_prompt_calc_prefix` || return $?
 	scf_input="${calc_prefix}.scf.in"
 
 	if [ ! -f "$scf_input" ]; then
 		qe_print_input_generation_header "$scf_input" "pw.x / SCF（结构极性）"
 		echo " 缺少 ${scf_input}，转入 pw.x SCF 输入文件生成流程。"
 		qe_generate_pwin_for_task "$calc_prefix" "energy" "$scf_input" || {
+			[ "$?" != 125 ] || return 125
 			echo ' 错误：SCF 输入文件生成失败。'
 			return 1
 		}
@@ -946,16 +947,16 @@ function run_qe_polar_calculation (){
 		recommended_polar_threads=`qe_recommend_pw_threads "$calc_prefix" "nscf"`
 		atom_count=`qe_estimate_atom_count "$calc_prefix"`
 		if [ -n "$atom_count" ]; then
-			pw_threads=`qe_prompt_positive_int_default " SCF pw.x MPI 进程数 N1 [原子数 ${atom_count}，回车 ${recommended_scf_threads}]：" "$recommended_scf_threads"` || return 1
-			polar_threads=`qe_prompt_positive_int_default " Berry phase NSCF pw.x MPI 进程数 N2 [原子数 ${atom_count}，回车 ${recommended_polar_threads}]：" "$recommended_polar_threads"` || return 1
+			pw_threads=`qe_prompt_positive_int_default " SCF pw.x MPI 进程数 N1 [原子数 ${atom_count}，回车 ${recommended_scf_threads}]：" "$recommended_scf_threads"` || return $?
+			polar_threads=`qe_prompt_positive_int_default " Berry phase NSCF pw.x MPI 进程数 N2 [原子数 ${atom_count}，回车 ${recommended_polar_threads}]：" "$recommended_polar_threads"` || return $?
 		else
-			pw_threads=`qe_prompt_positive_int_default " SCF pw.x MPI 进程数 N1 [回车 ${recommended_scf_threads}]：" "$recommended_scf_threads"` || return 1
-			polar_threads=`qe_prompt_positive_int_default " Berry phase NSCF pw.x MPI 进程数 N2 [回车 ${recommended_polar_threads}]：" "$recommended_polar_threads"` || return 1
+			pw_threads=`qe_prompt_positive_int_default " SCF pw.x MPI 进程数 N1 [回车 ${recommended_scf_threads}]：" "$recommended_scf_threads"` || return $?
+			polar_threads=`qe_prompt_positive_int_default " Berry phase NSCF pw.x MPI 进程数 N2 [回车 ${recommended_polar_threads}]：" "$recommended_polar_threads"` || return $?
 		fi
 		echo
-		nppstr=`qe_prompt_positive_int_default ' 请输入 Berry phase 的 nppstr。默认 12。' '12'` || return 1
+		nppstr=`qe_prompt_positive_int_default ' 请输入 Berry phase 的 nppstr。默认 12。' '12'` || return $?
 		echo
-		kfactor=`qe_prompt_positive_int_default ' 请输入 Berry phase 方向 K 点加密倍数。默认 3。' '3'` || return 1
+		kfactor=`qe_prompt_positive_int_default ' 请输入 Berry phase 方向 K 点加密倍数。默认 3。' '3'` || return $?
 	else
 		nppstr=12
 		kfactor=3

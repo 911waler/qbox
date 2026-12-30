@@ -58,12 +58,12 @@ function run_qe_phonon_calculation (){
         if [ "${required[0]}" -eq 1 ]; then
             scf_processes="$(qe_prompt_positive_int_default \
                 " 请输入 SCF pw.x 使用的 MPI 进程数。直接回车使用推荐值 ${recommended_processes}。" \
-                "$recommended_processes")" || return 1
+                "$recommended_processes")" || return $?
         fi
         if [ "${required[1]}" -eq 1 ]; then
             ph_processes="$(qe_prompt_positive_int_default \
                 " 请输入 ph.x 使用的 MPI 进程数。直接回车使用推荐值 ${recommended_processes}。" \
-                "$recommended_processes")" || return 1
+                "$recommended_processes")" || return $?
         fi
     fi
 

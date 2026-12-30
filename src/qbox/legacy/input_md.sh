@@ -8,18 +8,16 @@ function mdin (){
 #check the input file
 if [ -z "$fname1" ]; then
     echo
-    echo ' 请输入结构文件，例如 .cif、.vasp 或 .gjf。'
-    if ! read -r fname1; then
-        qe_release_structure_context_with_status 1
+    qe_read_field fname1 ' 请输入结构文件，例如 .cif、.vasp 或 .gjf。' || {
+        qe_release_structure_context_with_status "$?"
         return $?
-    fi
+    }
     while [ -z "$fname1" ]; do
         echo
-        echo ' 请输入结构文件，例如 .cif、.vasp 或 .gjf。'
-        if ! read -r fname1; then
-            qe_release_structure_context_with_status 1
+        qe_read_field fname1 ' 请输入结构文件，例如 .cif、.vasp 或 .gjf。' || {
+            qe_release_structure_context_with_status "$?"
             return $?
-        fi
+        }
     done
     qe_set_input_path "$fname1" || {
         qe_release_structure_context_with_status 1
@@ -70,18 +68,16 @@ while [[ "$md_arg" != "7" ]]; do
             return $?
             ;;
         "1")
-            echo ' K 点网格（例如 2,2,1；Gamma 单点输入 gamma）：'
-            if ! read -r kpmesh; then
-                qe_release_structure_context_with_status 1
+            qe_read_field kpmesh ' K 点网格（例如 2,2,1；Gamma 单点输入 gamma）：' || {
+                qe_release_structure_context_with_status "$?"
                 return $?
-            fi
+            }
             while [ -z "$kpmesh" ]; do
                 echo
-                echo '  请重新输入三个方向的 K 点网格，例如 2,2,1'
-                if ! read -r kpmesh; then
-                    qe_release_structure_context_with_status 1
+                qe_read_field kpmesh '  请重新输入三个方向的 K 点网格，例如 2,2,1' || {
+                    qe_release_structure_context_with_status "$?"
                     return $?
-                fi
+                }
             done
             if [ "$kpmesh" = "gamma" ]; then
                 kpmesh='gamma'
@@ -102,17 +98,15 @@ while [[ "$md_arg" != "7" ]]; do
             done
             ;;
         "3")
-            echo '请输入 MD 模拟总时间，单位 ps，例如 8'
-            if ! read -r md_time_ps; then
-                qe_release_structure_context_with_status 1
+            qe_read_field md_time_ps '请输入 MD 模拟总时间，单位 ps，例如 8' || {
+                qe_release_structure_context_with_status "$?"
                 return $?
-            fi
+            }
             while [ -z "$md_time_ps" ]; do
-                echo '请重新输入 MD 模拟总时间，单位 ps，例如 8'
-                if ! read -r md_time_ps; then
-                    qe_release_structure_context_with_status 1
+                qe_read_field md_time_ps '请重新输入 MD 模拟总时间，单位 ps，例如 8' || {
+                    qe_release_structure_context_with_status "$?"
                     return $?
-                fi
+                }
             done
             echo '完成！'
             qe_md_menu
@@ -129,17 +123,15 @@ while [[ "$md_arg" != "7" ]]; do
             done
             ;;
         "5")
-            echo '请输入 MD 时间步长，单位 fs，例如 0.01'
-            if ! read -r md_timestep_fs; then
-                qe_release_structure_context_with_status 1
+            qe_read_field md_timestep_fs '请输入 MD 时间步长，单位 fs，例如 0.01' || {
+                qe_release_structure_context_with_status "$?"
                 return $?
-            fi
+            }
             while [ -z "$md_timestep_fs" ]; do
-                echo '请重新输入 MD 时间步长，单位 fs，例如 0.01'
-                if ! read -r md_timestep_fs; then
-                    qe_release_structure_context_with_status 1
+                qe_read_field md_timestep_fs '请重新输入 MD 时间步长，单位 fs，例如 0.01' || {
+                    qe_release_structure_context_with_status "$?"
                     return $?
-                fi
+                }
             done
             echo '完成！'
             qe_md_menu

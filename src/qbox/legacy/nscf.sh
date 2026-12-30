@@ -133,14 +133,12 @@ function scf2nscf (){
 	infile="$fname1"
 	if [ -z "$infile" ] || { [ -z "${QBOX_TASK_ID:-}" ] && [ "$infile" == "30" ]; }; then
 		echo
-		echo ' 请输入需要转换的 .scf.in 文件。'
-		read -r infile || return 1
+		qe_read_field infile ' 请输入需要转换的 .scf.in 文件。' || return $?
 	fi
 
 	while [ -z "$infile" ]; do
 		echo
-		echo ' 请输入需要转换的 .scf.in 文件。'
-		read -r infile || return 1
+		qe_read_field infile ' 请输入需要转换的 .scf.in 文件。' || return $?
 	done
 
 	if [ ! -f "$infile" ]; then

@@ -772,12 +772,10 @@ function md2cif_read_mode (){
 
 function md2cif (){
 	if [ -z "$fname1" ]; then
-		echo " 请输入 QE 分子动力学输出文件名。"
-		read fname1
+		qe_read_field fname1 " 请输入 QE 分子动力学输出文件名。" || return $?
 		while [ -z "$fname1" ]
 		do
-			echo " 请输入 QE 分子动力学输出文件名。"
-			read fname1
+			qe_read_field fname1 " 请输入 QE 分子动力学输出文件名。" || return $?
 		done
 	fi
 
@@ -802,63 +800,47 @@ function md2cif (){
 
 	if [ "$md_scope" == "1" ]; then
 		if [ "$md_mode" == "1" ]; then
-			echo ' 请输入 MD 步数 / iteration，例如 1000'
-			read md_target
+			qe_read_field md_target ' 请输入 MD 步数 / iteration，例如 1000' || return $?
 			while ! echo "$md_target" | awk 'BEGIN{ok=0} /^[0-9]+$/{if($1>0) ok=1} END{exit !ok}'; do
-				echo ' 无效步数。请输入正整数。'
-				read md_target
+				qe_read_field md_target ' 无效步数。请输入正整数。' || return $?
 			done
 		else
-			echo ' 请输入 MD 时间，单位 ps，例如 1.5'
-			read md_target
+			qe_read_field md_target ' 请输入 MD 时间，单位 ps，例如 1.5' || return $?
 			while ! echo "$md_target" | awk '{exit !($1>=0)}'; do
-				echo ' 无效时间。请输入非负数，单位 ps。'
-				read md_target
+				qe_read_field md_target ' 无效时间。请输入非负数，单位 ps。' || return $?
 			done
 		fi
 		md2cif_extract_target "$fname1" "$md_mode" "$md_target"
 	else
 		if [ "$md_mode" == "1" ]; then
-			echo ' 请输入开始步数 / iteration，例如 100'
-			read md_start
+			qe_read_field md_start ' 请输入开始步数 / iteration，例如 100' || return $?
 			while ! echo "$md_start" | awk 'BEGIN{ok=0} /^[0-9]+$/{if($1>0) ok=1} END{exit !ok}'; do
-				echo ' 无效开始步数。请输入正整数。'
-				read md_start
+				qe_read_field md_start ' 无效开始步数。请输入正整数。' || return $?
 			done
-			echo ' 请输入步数间隔，例如 20'
-			read md_interval
+			qe_read_field md_interval ' 请输入步数间隔，例如 20' || return $?
 			while ! echo "$md_interval" | awk 'BEGIN{ok=0} /^[0-9]+$/{if($1>0) ok=1} END{exit !ok}'; do
-				echo ' 无效步数间隔。请输入正整数。'
-				read md_interval
+				qe_read_field md_interval ' 无效步数间隔。请输入正整数。' || return $?
 			done
-			echo ' 请输入结束步数 / iteration，例如 1000'
-			read md_end
+			qe_read_field md_end ' 请输入结束步数 / iteration，例如 1000' || return $?
 			while ! echo "$md_end" | awk -v s="$md_start" 'BEGIN{ok=0} /^[0-9]+$/{if($1>=s) ok=1} END{exit !ok}'; do
-				echo ' 无效结束步数。请输入不小于开始步数的正整数。'
-				read md_end
+				qe_read_field md_end ' 无效结束步数。请输入不小于开始步数的正整数。' || return $?
 			done
 			for md_current in `seq "$md_start" "$md_interval" "$md_end"`
 			do
 				md2cif_extract_target "$fname1" "$md_mode" "$md_current"
 			done
 		else
-			echo ' 请输入开始时间，单位 ps，例如 0.5'
-			read md_start
+			qe_read_field md_start ' 请输入开始时间，单位 ps，例如 0.5' || return $?
 			while ! echo "$md_start" | awk '{exit !($1>=0)}'; do
-				echo ' 无效开始时间。请输入非负数，单位 ps。'
-				read md_start
+				qe_read_field md_start ' 无效开始时间。请输入非负数，单位 ps。' || return $?
 			done
-			echo ' 请输入时间间隔，单位 ps，例如 0.5'
-			read md_interval
+			qe_read_field md_interval ' 请输入时间间隔，单位 ps，例如 0.5' || return $?
 			while ! echo "$md_interval" | awk '{exit !($1>0)}'; do
-				echo ' 无效时间间隔。请输入正数，单位 ps。'
-				read md_interval
+				qe_read_field md_interval ' 无效时间间隔。请输入正数，单位 ps。' || return $?
 			done
-			echo ' 请输入结束时间，单位 ps，例如 10.0'
-			read md_end
+			qe_read_field md_end ' 请输入结束时间，单位 ps，例如 10.0' || return $?
 			while ! echo "$md_end" | awk -v s="$md_start" '{exit !($1>=s)}'; do
-				echo ' 无效结束时间。请输入不小于开始时间的数，单位 ps。'
-				read md_end
+				qe_read_field md_end ' 无效结束时间。请输入不小于开始时间的数，单位 ps。' || return $?
 			done
 			for md_current in `seq "$md_start" "$md_interval" "$md_end"`
 			do
@@ -889,8 +871,7 @@ function relax2cif_menu (){
 			cif_output="${fname2-}"
 		fi
 		if [ -z "$relax_input" ]; then
-			echo ' 请输入 (vc)relax 输出文件名。'
-			read -r relax_input || return 1
+			qe_read_field relax_input ' 请输入 (vc)relax 输出文件名。' || return $?
 		fi
 		[ -f "$relax_input" ] || {
 			echo " 错误：未找到输出文件 '$relax_input'。"
@@ -898,8 +879,7 @@ function relax2cif_menu (){
 		}
 		default_output="${relax_input%.*}.cif"
 		if [ -z "$cif_output" ] || [ "$cif_output" = "$relax_input" ]; then
-			echo " 请输入输出 CIF 文件名（默认：$default_output）。"
-			read -r cif_output || return 1
+			qe_read_field cif_output " 请输入输出 CIF 文件名（默认：$default_output）。" || return $?
 			[ -n "$cif_output" ] || cif_output="$default_output"
 		fi
 		qbox_postprocess_stage_dir "$cif_output" relax-context stage_dir || return $?
@@ -965,8 +945,7 @@ function merge_md_outputs (){
 			echo " 检测到可能的 MD 输出文件：${auto_files}"
 		fi
 		echo ' 请按时间顺序输入需要合并的 MD 输出文件。'
-		echo ' 如果上面检测到的顺序正确，直接回车即可使用。'
-		read md_files_line
+		qe_read_field md_files_line " 请按时间顺序输入 MD 输出文件，直接回车使用：$auto_files" || return $?
 		if [ -z "$md_files_line" ]; then
 			md_files_line="$auto_files"
 		fi
@@ -977,8 +956,7 @@ function merge_md_outputs (){
 		return 1
 	fi
 
-	echo ' 请输入合并后的输出文件名，默认：merged.md.out'
-	read md_output
+	qe_read_field md_output ' 请输入合并后的输出文件名，默认：merged.md.out' || return $?
 	if [ -z "$md_output" ]; then
 		md_output='merged.md.out'
 	fi
@@ -1088,8 +1066,7 @@ function qbox_md_to_xyz_menu (){
         xyz_output=''
     fi
     if [ -z "$md_output" ]; then
-        echo ' 请输入 QE 分子动力学输出文件，例如 merged.md.out'
-        read -r md_output || return 1
+        qe_read_field md_output ' 请输入 QE 分子动力学输出文件，例如 merged.md.out' || return $?
     fi
     [ -f "$md_output" ] || {
         echo " 错误：未找到 MD 输出文件 '$md_output'。"
@@ -1102,8 +1079,7 @@ function qbox_md_to_xyz_menu (){
         else
             default_output="${md_output%.*}.xyz"
         fi
-        echo " 请输入输出 XYZ 文件名（默认：$default_output）。"
-        read -r xyz_output || true
+        qe_read_field xyz_output " 请输入输出 XYZ 文件名（默认：$default_output）。" "" optional || return $?
         [ -n "$xyz_output" ] || xyz_output="$default_output"
     fi
 
@@ -1114,8 +1090,7 @@ function qbox_nscf_menu (){
     local relax_input="${fname1-}" relax_output="${fname2-}" nscf_output="${fname3-}" default_output
 
     if [ -z "$relax_input" ]; then
-        echo ' 请输入 (vc)relax 输入文件。'
-        read -r relax_input || return 1
+        qe_read_field relax_input ' 请输入 (vc)relax 输入文件。' || return $?
     fi
     [ -f "$relax_input" ] || {
         echo " 错误：未找到输入文件 '$relax_input'。"
@@ -1123,8 +1098,7 @@ function qbox_nscf_menu (){
     }
 
     if [ -z "$relax_output" ]; then
-        echo ' 请输入对应的 (vc)relax 输出文件。'
-        read -r relax_output || return 1
+        qe_read_field relax_output ' 请输入对应的 (vc)relax 输出文件。' || return $?
     fi
     [ -f "$relax_output" ] || {
         echo " 错误：未找到输出文件 '$relax_output'。"
@@ -1133,8 +1107,7 @@ function qbox_nscf_menu (){
 
     if [ -z "$nscf_output" ]; then
         default_output="${relax_input%.in}.nscf.in"
-        echo " 请输入输出 NSCF 文件名（默认：$default_output）。"
-        read -r nscf_output || true
+        qe_read_field nscf_output " 请输入输出 NSCF 文件名（默认：$default_output）。" "" optional || return $?
         [ -n "$nscf_output" ] || nscf_output="$default_output"
     fi
 
@@ -1146,8 +1119,7 @@ function qbox_constraints_menu (){
     local input_file="${fname1-}" atom_spec="${fname2-}" if_pos="${fname3-}" output_file default_output
 
     if [ -z "$input_file" ]; then
-        echo ' 请输入 QE 输入文件。'
-        read -r input_file || return 1
+        qe_read_field input_file ' 请输入 QE 输入文件。' || return $?
     fi
     [ -f "$input_file" ] || {
         echo " 错误：未找到输入文件 '$input_file'."
@@ -1155,17 +1127,14 @@ function qbox_constraints_menu (){
     }
 
     if [ -z "$atom_spec" ]; then
-        echo ' 请输入需要固定的原子编号，例如 1,5,9-12,14-18'
-        read -r atom_spec || return 1
+        qe_read_field atom_spec ' 请输入需要固定的原子编号，例如 1,5,9-12,14-18' || return $?
     fi
     if [ -z "$if_pos" ]; then
-        echo ' 请输入 if_pos(i)，例如 0 0 0 表示同时固定 x、y、z 三个方向。'
-        read -r if_pos || return 1
+        qe_read_field if_pos ' 请输入 if_pos(i)，例如 0 0 0 表示同时固定 x、y、z 三个方向。' || return $?
     fi
 
     default_output="${input_file%.in}.fixed.in"
-    echo " 请输入输出 QE 输入文件名（默认：$default_output）。"
-    read -r output_file || true
+    qe_read_field output_file " 请输入输出 QE 输入文件名（默认：$default_output）。" "" optional || return $?
     [ -n "$output_file" ] || output_file="$default_output"
 
     qbox_postprocess_constraints "$input_file" "$atom_spec" "$if_pos" "$output_file" || return $?
@@ -1192,14 +1161,12 @@ function structure_format_convert (){
 	infile="$fname1"
 	if [ -z "$infile" ] || { [ -z "${QBOX_TASK_ID:-}" ] && { [ "$infile" == "37" ] || [ "$infile" == "38" ]; }; }; then
 		echo
-		echo " 请输入需要转换的 .${in_ext} 文件。"
-		read -r infile || return 1
+		qe_read_field infile " 请输入需要转换的 .${in_ext} 文件。" || return $?
 	fi
 
 	while [ -z "$infile" ]; do
 		echo
-		echo " 请输入需要转换的 .${in_ext} 文件。"
-		read -r infile || return 1
+		qe_read_field infile " 请输入需要转换的 .${in_ext} 文件。" || return $?
 	done
 
 	if [ ! -f "$infile" ]; then

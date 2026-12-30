@@ -1,6 +1,7 @@
-"""Keyboard and numeric menus for interactive terminals. Only the ID goes to stdout."""
+"""Keyboard and numeric menus for interactive terminals. Only confirmed answers go to stdout."""
 
 import os
+import re
 import select
 import signal
 import sys
@@ -148,6 +149,10 @@ class Menu:
             self.page, self.row = self.locations[last]
         return None
 
+    def detail(self):
+        code, label, _ = self.items[self.row]
+        return f"{code}) {label}"
+
     @property
     def invalid(self):
         codes = self.digits.split()
@@ -227,13 +232,170 @@ class Menu:
         return lines
 
 
+CANCEL = object()
+
+
+class Field:
+    """A single editable value in the same panel as a numbered menu."""
+
+    timeout = 0
+
+    def __init__(self, title, default="", kind="text"):
+        self.title = _clean(title).strip()
+        self.default = str(default)
+        self.value = self.default
+        self.pos = len(self.value)
+        self.pristine = True
+        self.error = ""
+        self.kind = kind
+
+    def press(self, key):
+        if key in ("escape", "\x04"):
+            return CANCEL
+        if key in ("\n", "\r"):
+            result = self.value.strip() or self.default
+            if self.kind == "prefix":
+                if not result:
+                    self.error = "请填写计算文件前缀"
+                    return None
+                if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", result) or ".." in result:
+                    self.error = "前缀只能用字母、数字、_、- 和单个点，不能以点开头"
+                    return None
+            if self.kind == "positive" and not re.fullmatch(r"0*[1-9][0-9]*", result):
+                self.error = "请输入正整数"
+                return None
+            return result
+        if key in ("left", "right"):
+            self.pos = min(len(self.value), max(0, self.pos + (1 if key == "right" else -1)))
+        elif key in ("home", "\x01"):
+            self.pos = 0
+        elif key in ("end", "\x05"):
+            self.pos = len(self.value)
+        elif key in ("\x7f", "\b"):
+            if self.pos:
+                self.value = self.value[:self.pos - 1] + self.value[self.pos:]
+                self.pos -= 1
+        elif key == "delete":
+            self.value = self.value[:self.pos] + self.value[self.pos + 1:]
+        elif key == "\x15":
+            self.value, self.pos = "", 0
+        elif len(key) == 1 and key.isprintable():
+            if self.pristine:
+                self.value, self.pos = "", 0
+            self.value = self.value[:self.pos] + key + self.value[self.pos:]
+            self.pos += 1
+        else:
+            return None
+        self.pristine = False
+        self.error = ""
+        return None
+
+    def controls(self, width):
+        # Keep the insertion point in view for long paths and wide characters.
+        left = _clean(self.value[:self.pos])
+        right = _clean(self.value[self.pos:])
+        available = max(1, width - 7)
+        if sum(map(_cells, left)) > available:
+            left = "…" + _fit(left[::-1], available - 1).rstrip()[::-1]
+        text = "  > " + left + "▏" + right
+        if self.default:
+            hint = "直接回车使用默认值，输入新值替换" if self.pristine else "默认值  " + _clean(self.default)
+        else:
+            hint = "输入后按 Enter 确认"
+        if width < 65:
+            hint = "回车使用默认值" if self.default and self.pristine else "←→ 编辑"
+        return [("focus", _fit(text, width)),
+                ("warn" if self.error else "dim", _fit("  " + (self.error or hint), width)),
+                ("bar", _fit("  Enter 确认   Esc 返回   ←→ 移动   Ctrl+U 清空   Tab 查看原屏幕", width))]
+
+    def lines(self, columns, rows):
+        width = min(PANEL_WIDTH, max(1, columns - 2))
+        caption = self.title
+        wrapped = []
+        while caption and len(wrapped) < max(1, rows - 6):
+            chunk = _fit(caption, max(2, width - 4)).rstrip()
+            if not chunk:
+                break
+            wrapped.append(("accent", _fit("  " + chunk, width)))
+            caption = caption[len(chunk):].lstrip()
+        lines = [("bar", _fit("  qbox   参数输入", width)), *wrapped]
+        if rows >= 10:
+            lines.append(("", ""))
+        return (lines + self.controls(width))[:rows]
+
+    def detail(self):
+        return self.title + "  " + _clean(self.value)
+
+
+class TaskMenu(Menu):
+    """Keep the selected calculation highlighted while editing its prefix."""
+
+    def __init__(self, default_prefix="", *, batch_pdos=False):
+        super().__init__()
+        self.default_prefix = default_prefix
+        self.batch_pdos = batch_pdos
+        self.field = None
+
+    def press(self, key):
+        if self.field is not None:
+            value = self.field.press(key)
+            if value is CANCEL:
+                self.field = None
+                return None
+            if value is not None:
+                return self.items[self.row][0] + "\t" + value
+            return None
+        result = super().press(key)
+        if not result:
+            return result
+        slug = self.items[self.row][2]
+        if slug in ("scf", "bands", "ldos", "polarization", "optics") or (
+                slug == "pdos" and not self.batch_pdos):
+            self.digits = ""
+            self.field = Field("计算文件前缀", self.default_prefix, "prefix")
+            return None
+        return result
+
+    def lines(self, columns, rows):
+        if self.field is None:
+            return super().lines(columns, rows)
+        if rows < 12 or columns < 48:
+            return self.field.lines(columns, rows)
+        lines = super().lines(columns, rows)
+        width = min(PANEL_WIDTH, columns - 2)
+        # The main panel reserves a spacer, two hints and a key bar.
+        return lines[:-4] + [("accent", _fit("  计算文件前缀", width))] + self.field.controls(width)
+
+    def detail(self):
+        return self.field.detail() if self.field else super().detail()
+
+
+def read_text(prompt, *, input_fn=input, default="", cancel=None):
+    """Use the normal line reader for scripts and injected test readers."""
+    if not enabled(input_fn):
+        return input_fn(prompt)
+    result = run(Field(prompt, default))
+    if result is CANCEL:
+        if cancel is None:
+            raise EOFError
+        return cancel
+    return result
+
+
 def _read_key():
     # Read exactly one key so the next workflow can consume pasted input.
     key = os.read(0, 1)
     if not key:
         return "escape"
     if key != b"\x1b":
-        return key.decode("latin1")
+        if key[0] >= 128:
+            count = 1 if key[0] < 224 else 2 if key[0] < 240 else 3
+            for _ in range(count):
+                if not select.select([0], [], [], 0.12)[0]:
+                    return "ignore"
+                key += os.read(0, 1)
+            return key.decode("utf-8", errors="replace")
+        return key.decode("ascii")
     if not select.select([0], [], [], 0.12)[0]:
         return "escape"
     if os.read(0, 1) not in (b"[", b"O"):
@@ -245,7 +407,7 @@ def _read_key():
         if b"@" <= char <= b"~":
             break
     return {b"A": "up", b"B": "down", b"C": "right", b"D": "left",
-            b"H": "home", b"F": "end", b"5~": "left", b"6~": "right"}.get(sequence, "ignore")
+            b"H": "home", b"F": "end", b"3~": "delete", b"5~": "left", b"6~": "right"}.get(sequence, "ignore")
 
 
 def _display(menu):
@@ -286,8 +448,7 @@ def _display(menu):
             menu.remaining = 0
             key = _read_key()
             if key == "\t":
-                code, label, _ = menu.items[menu.row]
-                sys.stderr.write(f"\x1b[0m\x1b[?1049l\x1b[?25h\r\n  {code}) {label}\r\n  按任意键返回菜单")
+                sys.stderr.write(f"\x1b[0m\x1b[?1049l\x1b[?25h\r\n  {menu.detail()}\r\n  按任意键返回菜单")
                 sys.stderr.flush()
                 key = _read_key()
                 sys.stderr.write("\r\x1b[K\x1b[?1049h\x1b[?25l")
@@ -342,7 +503,11 @@ def run(menu):
 
 
 def main(args):
-    if args and args[0] == "--rows":
+    if args and args[0] == "--tasks":
+        menu = TaskMenu(args[1], batch_pdos=args[2] == "1")
+    elif args and args[0] == "--field":
+        menu = Field(*args[1:])
+    elif args and args[0] == "--rows":
         _, title, cancel, default, timeout, shortcuts, *rows = args
         entries = []
         for row in rows:
@@ -358,7 +523,10 @@ def main(args):
     else:
         menu = Menu(args[0], args[1:]) if args else Menu()
     try:
-        print(run(menu))
+        answer = run(menu)
+        if answer is CANCEL:
+            return 125
+        print(answer)
     except KeyboardInterrupt:
         return 130
     return 0

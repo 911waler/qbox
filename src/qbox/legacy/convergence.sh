@@ -98,8 +98,7 @@ function conver (){
 
 function qbox_convergence_menu (){
 	while [ -z "${fname1-}" ]; do
-		echo ' 请输入 QE SCF/relax/vc-relax 输出文件名（可以是尚未结束的输出）。'
-		read -r fname1 || return 1
+		qe_read_field fname1 ' 请输入 QE SCF/relax/vc-relax 输出文件名（可以是尚未结束的输出）。' || return $?
 	done
 	if [ ! -f "$fname1" ] || [ -L "$fname1" ]; then
 		echo " 错误：未找到可读取的普通输出文件 '$fname1'。" >&2
@@ -351,22 +350,20 @@ function qbox_write_kpoint_batch_script (){
 }
 
 function qbox_ecut_scan_menu (){
-	local template="$1" scan_dir="$2" start step end extra dual_list
-	echo ' 请输入 ecutwfc 的起始值、步长和终止值，例如 30 5 60'
-	read -r start step end extra || return 1
+	local template="$1" scan_dir="$2" start step end extra dual_list scan_range
+	qe_read_field scan_range ' 请输入 ecutwfc 的起始值、步长和终止值，例如 30 5 60' || return $?
+	read -r start step end extra <<< "$scan_range"
 	[ -z "$extra" ] || return 1
 	echo ' 请输入 dual，例如 4'
 	echo ' dual 表示 ecutrho = ecutwfc*dual。如果输入多个 dual，例如 4 8 12，则每个 ecutwfc 都会在不同 dual 下扫描。'
-	echo ' 经验值：PAW 的 dual 通常约为 4，USPP 通常为 8~12。'
-	read -r dual_list || return 1
+	qe_read_field dual_list ' 请输入 dual（可用空格分隔多个值），PAW 通常约为 4，USPP 通常为 8~12。' || return $?
 	qbox_prepare_ecut_scan "$template" "$scan_dir" "$start" "$step" "$end" "$dual_list" || return 1
 	qbox_write_ecut_batch_script "$scan_dir"
 }
 
 function qbox_kpoint_scan_menu (){
 	local template="$1" scan_dir="$2" mesh_list
-	echo ' 请输入需要扫描的 K 点网格，例如 1 1 1,2 2 2,4 5 5'
-	read -r mesh_list || return 1
+	qe_read_field mesh_list ' 请输入需要扫描的 K 点网格，例如 1 1 1,2 2 2,4 5 5' || return $?
 	qbox_prepare_kpoint_scan "$template" "$scan_dir" "$mesh_list" || return 1
 	qbox_write_kpoint_batch_script "$scan_dir"
 }

@@ -140,11 +140,9 @@ function qe_extract_band_edges_for_dir (){
 			status=$?
 			;;
 		2)
-			echo ' 请输入参考能量，单位 eV。'
-			read reference_energy
+			qe_read_field reference_energy ' 请输入参考能量，单位 eV。' || return $?
 			while ! echo "$reference_energy" | awk 'NF==1 && $1 ~ /^[-+]?[0-9]*\.?[0-9]+([eE][-+]?[0-9]+)?$/ {exit 0} {exit 1}'; do
-				echo ' 参考能量无效，请输入一个数字，单位 eV。'
-				read reference_energy
+				qe_read_field reference_energy ' 参考能量无效，请输入一个数字，单位 eV。' || return $?
 			done
 			command_desc="qe_extract_band_edge_dat_by_reference ${band_dir} ${reference_energy}"
 			qe_extract_band_edge_dat_by_reference "$band_dir" "$reference_energy"

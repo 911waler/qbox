@@ -159,12 +159,10 @@ local cluster_velocity_status=0
 
 if [ -z "$fname1" ]; then
     echo
-    echo ' 请输入团簇/分子的 CIF 文件，例如 CHF3.cif。'
-    read -r fname1 || return 1
+    qe_read_field fname1 ' 请输入团簇/分子的 CIF 文件，例如 CHF3.cif。' || return $?
     while [ -z "$fname1" ]; do
         echo
-        echo ' 请输入团簇/分子的 CIF 文件，例如 CHF3.cif。'
-        read -r fname1 || return 1
+        qe_read_field fname1 ' 请输入团簇/分子的 CIF 文件，例如 CHF3.cif。' || return $?
     done
     qe_set_input_path "$fname1" || return 1
 fi
@@ -199,8 +197,7 @@ while true; do
             cluster_velocity_status=$?
             break;;
         "1")
-            echo ' 请输入总动能，单位 eV，例如 200'
-            read -r input_energy || return 1
+            qe_read_field input_energy ' 请输入总动能，单位 eV，例如 200' || { [ "$?" = 125 ] && continue; return 1; }
             if echo "$input_energy" | awk '{exit !($1>0)}'; then
                 cv_energy="$input_energy"
             else
@@ -208,8 +205,7 @@ while true; do
             fi
             ;;
         "2")
-            echo ' 请输入速度方向 x y z，例如 0 0 -1'
-            read -r input_direction || return 1
+            qe_read_field input_direction ' 请输入速度方向 x y z，例如 0 0 -1' || { [ "$?" = 125 ] && continue; return 1; }
             if echo "$input_direction" | awk 'NF==3{exit !((($1+0)^2+($2+0)^2+($3+0)^2)>0)} NF!=3{exit 1}'; then
                 cv_direction="$input_direction"
             else
