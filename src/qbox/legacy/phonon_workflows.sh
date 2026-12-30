@@ -53,17 +53,18 @@ function run_qe_phonon_calculation (){
     done
     if [ "$compute_required" -eq 1 ]; then
         qe_ensure_runtime_for mpirun pw.x ph.x q2r.x matdyn.x || return 1
-        qe_report_compute_resources
+        local mpi_resources
+        mpi_resources="$(qe_mpi_resource_context)"
         recommended_processes="$(cd "$directory" && qe_recommend_pw_threads "$file_prefix" scf)" || return 1
         if [ "${required[0]}" -eq 1 ]; then
             scf_processes="$(qe_prompt_positive_int_default \
                 " 请输入 SCF pw.x 使用的 MPI 进程数。直接回车使用推荐值 ${recommended_processes}。" \
-                "$recommended_processes")" || return $?
+                "$recommended_processes" "$mpi_resources")" || return $?
         fi
         if [ "${required[1]}" -eq 1 ]; then
             ph_processes="$(qe_prompt_positive_int_default \
                 " 请输入 ph.x 使用的 MPI 进程数。直接回车使用推荐值 ${recommended_processes}。" \
-                "$recommended_processes")" || return $?
+                "$recommended_processes" "$mpi_resources")" || return $?
         fi
     fi
 

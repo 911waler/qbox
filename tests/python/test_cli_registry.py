@@ -264,7 +264,7 @@ class CliRegistryTests(unittest.TestCase):
         with patch.dict(os.environ, environment, clear=True), runtime[0], runtime[1], runtime[2], \
                 contextlib.redirect_stdout(output):
             self.assertEqual(cli.main(["--version"]), 0)
-        self.assertEqual(output.getvalue(), "qbox 0.1.5\n")
+        self.assertEqual(output.getvalue(), "qbox 0.1.6\n")
 
     def test_offline_rejects_marker_that_does_not_match_manifest(self):
         cli = importlib.import_module("qbox.cli")

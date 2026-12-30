@@ -4,6 +4,8 @@
 
 qbox 是一个用于准备、运行和后处理 Quantum ESPRESSO 工作流的命令行工具包，支持常见的 SCF、结构弛豫、NSCF、能带、PDOS、声子、分子动力学和收敛性扫描任务。
 
+[0.1.6 更新说明](docs/releases/0.1.6.md) 介绍 MPI 进程数输入界面中的资源提示。
+
 [0.1.5 更新说明](docs/releases/0.1.5.md) 介绍任务列表内的前缀编辑和参数输入。
 
 [0.1.4 更新说明](docs/releases/0.1.4.md) 介绍主菜单与子菜单的方向键选择、原编号输入和多选操作。
@@ -67,7 +69,7 @@ python -m qbox.install
 
 ```bash
 python -m pip wheel --no-deps . -w dist/lightweight
-python tools/build-lightweight-installer.py --wheel dist/lightweight/qbox-0.1.5-py3-none-any.whl --output dist/lightweight
+python tools/build-lightweight-installer.py --wheel dist/lightweight/qbox-0.1.6-py3-none-any.whl --output dist/lightweight
 ```
 
 构建器从 wheel 元数据读取版本，输出确定性归档及 `.sha256`；同名已有产物内容不同时拒绝覆盖。
@@ -98,7 +100,7 @@ export QBOX_ONEAPI_ENV_SCRIPT=/path/to/compiler-mpi-environment.sh
 
 需要 `pw.x` 的流程仍检查 QE 版本严格大于 7.0。直接版本探测最多等待 5 秒，并清理探测进程；若未取得版本，使用当前环境的 `mpirun -np 1` 再探测一次，同样最多等待 5 秒，以兼容无法直接启动的 MPI 构建。取得版本后按该版本检查；两次均无法取得版本时停止计算，保留当前环境。
 
-自动计算先确认 QE 运行环境（需要加载时先选择 CPU/GPU module），再输入并行数量。CPU 模式在输入前显示机器在线物理核心总数，以及最近 0.25 秒采样估算的空闲物理核心数；超线程的同核逻辑 CPU 不重复计数。空闲估算按每个核心最忙的逻辑 CPU 折算剩余容量并向下取整。
+自动计算先确认 QE 运行环境（需要加载时先选择 CPU/GPU module），再输入并行数量。每个 MPI 进程数输入面板都显示本次流程的同一份资源采样结果，传统文本模式在首次询问前显示一次。CPU 模式显示机器在线物理核心总数，以及最近 0.25 秒采样估算的空闲物理核心数；超线程的同核逻辑 CPU 不重复计数。空闲估算按每个核心最忙的逻辑 CPU 折算剩余容量并向下取整。
 
 GPU 模式只显示当前机器 GPU 数量和空闲 GPU 数量，使用有超时限制的 `nvidia-smi` 查询；无计算进程、采样利用率为零且允许计算的 GPU 计为空闲。这里统计驱动可见的物理设备，不是 CUDA 核心数或调度器分配额度。资源信息随负载变化，仅供参考；无法读取时显示“未知”。显示模式依据实际使用的 QE 程序和已加载 module 判断，保留用户预加载环境，不受尚未使用的 `QE_MODULE` 备用配置影响。输入值仍是传给 `mpirun -np` 的 MPI 进程数。全部计算步骤已完成且选择跳过时，不再加载环境或询问并行数量。
 
@@ -287,7 +289,7 @@ QBOX_PYTHON=/path/to/python3 bash tests/run.sh
 测试通过固定样例验证输出、菜单、任务分发、失败传播、清理和 Python 模块行为，
 不运行生产 QE 计算。
 构建 wheel 后，可在具备分析依赖的环境中执行
-`python tools/verify-wheel.py dist/qbox-0.1.5-py3-none-any.whl`，验证独立临时目录安装。
+`python tools/verify-wheel.py dist/qbox-0.1.6-py3-none-any.whl`，验证独立临时目录安装。
 
 ## 引用
 

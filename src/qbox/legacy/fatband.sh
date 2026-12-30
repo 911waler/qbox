@@ -44,8 +44,9 @@ function run_qe_fatband_calculation (){
         esac
     fi
     if [ -z "$processes" ]; then
-        qe_report_compute_resources
-        processes="$(qe_prompt_positive_int_default ' 请输入 pw.x 和 projwfc.x 的 MPI 进程数 [回车 1]。' 1)" || return $?
+        local mpi_resources
+        mpi_resources="$(qe_mpi_resource_context)"
+        processes="$(qe_prompt_positive_int_default ' 请输入 pw.x 和 projwfc.x 的 MPI 进程数 [回车 1]。' 1 "$mpi_resources")" || return $?
     fi
     [[ "$processes" =~ ^[1-9][0-9]*$ ]] || return 1
 

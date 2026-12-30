@@ -336,20 +336,21 @@ function run_qe_pdos_calculation (){
 			echo ' 错误：QE 运行环境未通过检查，已停止 PDOS 计算。'
 			return 1
 		}
-		qe_report_compute_resources
+		local mpi_resources
+		mpi_resources="$(qe_mpi_resource_context)"
 		recommended_scf_threads=`qe_recommend_pw_threads "$calc_prefix" "scf"`
 		recommended_nscf_threads=`qe_recommend_pw_threads "$calc_prefix" "nscf"`
 		recommended_projwfc_threads=`qe_recommend_projwfc_threads "$calc_prefix"`
 		atom_count=`qe_estimate_atom_count "$calc_prefix"`
 
 		if [ -n "$atom_count" ]; then
-			pw_threads=`qe_prompt_positive_int_default " SCF pw.x MPI 进程数 N1 [原子数 ${atom_count}，回车 ${recommended_scf_threads}]：" "$recommended_scf_threads"` || return $?
-			nscf_threads=`qe_prompt_positive_int_default " NSCF pw.x MPI 进程数 N2 [原子数 ${atom_count}，回车 ${recommended_nscf_threads}]：" "$recommended_nscf_threads"` || return $?
-			projwfc_threads=`qe_prompt_positive_int_default " projwfc.x MPI 进程数 N3 [原子数 ${atom_count}，回车 ${recommended_projwfc_threads}]：" "$recommended_projwfc_threads"` || return $?
+			pw_threads=`qe_prompt_positive_int_default " SCF pw.x MPI 进程数 N1 [原子数 ${atom_count}，回车 ${recommended_scf_threads}]：" "$recommended_scf_threads" "$mpi_resources"` || return $?
+			nscf_threads=`qe_prompt_positive_int_default " NSCF pw.x MPI 进程数 N2 [原子数 ${atom_count}，回车 ${recommended_nscf_threads}]：" "$recommended_nscf_threads" "$mpi_resources"` || return $?
+			projwfc_threads=`qe_prompt_positive_int_default " projwfc.x MPI 进程数 N3 [原子数 ${atom_count}，回车 ${recommended_projwfc_threads}]：" "$recommended_projwfc_threads" "$mpi_resources"` || return $?
 		else
-			pw_threads=`qe_prompt_positive_int_default " SCF pw.x MPI 进程数 N1 [回车 ${recommended_scf_threads}]：" "$recommended_scf_threads"` || return $?
-			nscf_threads=`qe_prompt_positive_int_default " NSCF pw.x MPI 进程数 N2 [回车 ${recommended_nscf_threads}]：" "$recommended_nscf_threads"` || return $?
-			projwfc_threads=`qe_prompt_positive_int_default " projwfc.x MPI 进程数 N3 [回车 ${recommended_projwfc_threads}]：" "$recommended_projwfc_threads"` || return $?
+			pw_threads=`qe_prompt_positive_int_default " SCF pw.x MPI 进程数 N1 [回车 ${recommended_scf_threads}]：" "$recommended_scf_threads" "$mpi_resources"` || return $?
+			nscf_threads=`qe_prompt_positive_int_default " NSCF pw.x MPI 进程数 N2 [回车 ${recommended_nscf_threads}]：" "$recommended_nscf_threads" "$mpi_resources"` || return $?
+			projwfc_threads=`qe_prompt_positive_int_default " projwfc.x MPI 进程数 N3 [回车 ${recommended_projwfc_threads}]：" "$recommended_projwfc_threads" "$mpi_resources"` || return $?
 		fi
 	fi
 	pdos_zero_reference=`qe_prompt_energy_reference "态密度图"` || return $?
