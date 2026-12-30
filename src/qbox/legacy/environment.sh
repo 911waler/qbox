@@ -91,6 +91,14 @@ function qe_choose_and_load_module (){
 	if [ -n "${QE_MODULE:-}" ]; then
 		selected="$QE_MODULE"
 		echo " 使用 QE_MODULE 指定的环境：$selected"
+	elif qe_use_terminal_menu; then
+		local -a module_rows=()
+		for ((i=0; i<${#modules[@]}; i++)); do
+			module_rows+=("$((i + 1))) ${modules[$i]}")
+		done
+		qe_terminal_pick choice '选择要加载的 QE 模块' 0 '' "${module_rows[@]}" '0) 停止计算' || return $?
+		[ "$choice" != 0 ] || return 1
+		selected="${modules[$((choice - 1))]}"
 	else
 		while true; do
 			echo ' 请输入编号：'

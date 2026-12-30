@@ -125,10 +125,9 @@ function qe_extract_band_edges_for_dir (){
 	fi
 
 	echo
-	echo ' 请选择提取方法：'
-	echo '  1) 按电子数确定 band index（非自旋体系；偶数电子取 HOMO/LUMO，奇数电子取 SOMO/LUMO）'
-	echo '  2) 输入参考能量：提取参考能量下方第一条完整能带为 VBM，上方第一条完整能带为 CBM'
-	read method
+	qe_menu_read method '提取 VBM / CBM 的方法' '' '' \
+		'  1) 按电子数确定 band index（非自旋体系；偶数电子取 HOMO/LUMO，奇数电子取 SOMO/LUMO）' \
+		'  2) 输入参考能量：提取参考能量下方第一条完整能带为 VBM，上方第一条完整能带为 CBM' || return $?
 	case "$method" in
 		1)
 			if [ "$band_dir" == "BAND" ]; then
@@ -199,10 +198,9 @@ function extract_qe_band_edges (){
 
 	echo
 	echo ' 该功能只读取已有能带数据，不重新运行 QE。'
-	echo ' 请选择数据来源：'
-	echo '  1) 普通 QE bands.dat.gnu'
-	echo '  2) unfold 的 enk.dat/wnk.dat（指定能量分界）'
-	read data_source
+	qe_menu_read data_source '选择能带数据来源' '' '' \
+		'  1) 普通 QE bands.dat.gnu' \
+		'  2) unfold 的 enk.dat/wnk.dat（指定能量分界）' || return $?
 	case "$data_source" in
 		2)
 			if [ -s "UNFOLD/enk.dat" ] && [ -s "UNFOLD/wnk.dat" ]; then
@@ -220,7 +218,7 @@ function extract_qe_band_edges (){
 		*) echo ' 错误：请输入 1 或 2。'; return 1 ;;
 	esac
 
-	plot_scope=`qe_prompt_plot_data_scope "能带边数据"`
+	plot_scope=`qe_prompt_plot_data_scope "能带边数据"` || return $?
 	if [ "$plot_scope" == "calcdir" ]; then
 		band_dir="BAND"
 	else

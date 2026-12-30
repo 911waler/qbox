@@ -9,6 +9,7 @@ import sys
 import numpy as np
 
 from qbox.io.matdyn import read_frequencies
+from qbox.terminal_menu import choose, enabled, numbered
 
 
 def _label(value):
@@ -160,7 +161,12 @@ def _edit_path_options(source, options, input_fn, output):
         output('  2) 手动设置高对称点与断点')
         output('  3) 恢复自动识别')
         output('  0) 返回')
-        action = _ask(input_fn, '选择设置：') or '0'
+        if enabled(input_fn):
+            action = choose(f'声子路径   {source.name}', [
+                ('1', '指定配套路径文件（JSON / matdyn 输入）'), ('2', '手动设置高对称点与断点'),
+                ('3', '恢复自动识别'), ('0', '返回')], default='0', cancel='0')
+        else:
+            action = _ask(input_fn, '选择设置：') or '0'
         try:
             if action == '0':
                 return
@@ -204,7 +210,13 @@ def run_interactive(files, options=None, *, output_prefix=None, input_fn=input, 
             output('  0) 绘制全部（回车）')
             output('  1) 设置高对称点与断点')
             output('  2) 返回')
-            action = _ask(input_fn, '选择操作：') or '0'
+            names = [f'{f.name}{"（已设置）" if f in options else ""}' for f in files]
+            if enabled(input_fn):
+                action = choose(f'声子谱绘图   {len(files)} 个数据文件（cm^-1，保留虚频）',
+                                [('0', '绘制全部'), ('1', '设置高对称点与断点'), ('2', '返回')],
+                                cancel='2', context=names)
+            else:
+                action = _ask(input_fn, '选择操作：') or '0'
             if action == '0':
                 return plot_files(files, options, output_prefix=output_prefix, output=output)
             if action == '2':
@@ -212,7 +224,8 @@ def run_interactive(files, options=None, *, output_prefix=None, input_fn=input, 
             if action != '1':
                 output('请输入有效的操作编号。')
                 continue
-            answer = _ask(input_fn, '选择文件编号（b 返回）：')
+            answer = (choose('选择声子谱文件', numbered(names)) if enabled(input_fn)
+                      else _ask(input_fn, '选择文件编号（b 返回）：'))
             if answer.lower() == 'b':
                 continue
             if not answer.isdigit() or not 1 <= int(answer) <= len(files):

@@ -53,13 +53,12 @@ function qe_write_pdos_input (){
 
 	qe_print_input_generation_header "$pdos_input" "projwfc.x / PDOS"
 	echo " 缺少 ${pdos_input}，将生成 projwfc.x 输入文件。"
-	echo ' 请选择体系类型：'
-	echo '  1) 非金属/有带隙掺杂体系（tetrahedra；不写 degauss）'
-	echo '  2) 金属/费米面穿过能带掺杂体系（smearing 展宽）'
-	read pdos_type
+	qe_menu_read pdos_type 'PDOS 体系类型' '' '' \
+		'  1) 非金属/有带隙掺杂体系（tetrahedra；不写 degauss）' \
+		'  2) 金属/费米面穿过能带掺杂体系（smearing 展宽）' || return $?
 	while [ "$pdos_type" != "1" ] && [ "$pdos_type" != "2" ]; do
 		echo ' 请输入 1 或 2。'
-		read pdos_type
+		read -r pdos_type || return 1
 	done
 
 	fermi_energy=`qe_read_fermi_energy_from_outputs`
@@ -349,7 +348,7 @@ function run_qe_pdos_calculation (){
 			projwfc_threads=`qe_prompt_positive_int_default " projwfc.x MPI 进程数 N3 [回车 ${recommended_projwfc_threads}]：" "$recommended_projwfc_threads"` || return 1
 		fi
 	fi
-	pdos_zero_reference=`qe_prompt_energy_reference "态密度图"`
+	pdos_zero_reference=`qe_prompt_energy_reference "态密度图"` || return $?
 	plot_prefix="${calc_prefix}_${pdos_zero_reference}"
 
 	mkdir -p PDOS
@@ -552,7 +551,7 @@ function redraw_qe_pdos_plot (){
 
 	echo
 	echo ' 该功能只重绘已有 PDOS 图，不重新运行 scf/nscf/projwfc/cleanPDOS/sumdos。'
-	plot_scope=`qe_prompt_plot_data_scope "PDOS 图"`
+	plot_scope=`qe_prompt_plot_data_scope "PDOS 图"` || return $?
 	if [ "$plot_scope" == "calcdir" ]; then
 		pdos_dir="PDOS/ATOM_PDOS"
 		fermi_from_args="../../nscf.out ../../scf.out"
@@ -586,7 +585,7 @@ function redraw_qe_pdos_plot (){
 	fi
 
 	calc_prefix=`qe_prompt_calc_prefix`
-	pdos_zero_reference=`qe_prompt_energy_reference "态密度图"`
+	pdos_zero_reference=`qe_prompt_energy_reference "态密度图"` || return $?
 	plot_prefix="${calc_prefix}_${pdos_zero_reference}"
 	plot_command="cd ${pdos_dir} && qe_builtin_plot_pdos --output-prefix ${plot_prefix} --zero-reference ${pdos_zero_reference} --fermi-from ${fermi_from_args}"
 

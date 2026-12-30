@@ -172,7 +172,7 @@ function run_qe_band_calculation (){
 		echo
 		echo ' 开始自动绘制 QE 能带图。'
 		if [ -f "BAND/bands.dat.gnu" ]; then
-			band_zero_reference=`QE_ENERGY_REFERENCE_TIMEOUT=30 QE_ENERGY_REFERENCE_DEFAULT_CHOICE=1 qe_prompt_energy_reference "能带图"`
+			band_zero_reference=`QE_ENERGY_REFERENCE_TIMEOUT=30 QE_ENERGY_REFERENCE_DEFAULT_CHOICE=1 qe_prompt_energy_reference "能带图"` || return $?
 			qe_embedded_plot_band -i BAND/bands.dat.gnu -o "BAND/${calc_prefix}_band_structure_${band_zero_reference}" --band-input "$pw_band_input" --bands-output BAND/bands.out --zero-reference "$band_zero_reference"
 		else
 			echo " 警告：未找到 BAND/bands.dat.gnu，跳过绘图。"

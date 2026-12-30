@@ -2,6 +2,7 @@
 # Internal compatibility module; source via legacy/load.sh.
 
 function mdin (){
+    local -a qe_rows=()
 	local md_gen_status md_context_status
 
 #check the input file
@@ -46,14 +47,14 @@ md_use_atomic_velocities='YES'
 
 qe_md_menu
 md_choice=("0" "1" "2" "3" "4" "5" "6" "7")
-if ! read -r md_arg; then
+if ! qe_read_page md_arg "MD 分子动力学   $prefix" 7; then
     qe_release_structure_context_with_status 1
     return $?
 fi
 while [[ ! "$md_arg" =~ ^[0-9]+$ ]] || [[ " ${md_choice[*]} " != *" $md_arg "* ]]
 do
     echo "请输入有效的功能编号..."
-    if ! read -r md_arg; then
+    if ! qe_read_page md_arg "MD 分子动力学   $prefix" 7; then
         qe_release_structure_context_with_status 1
         return $?
     fi
@@ -93,7 +94,7 @@ while [[ "$md_arg" != "7" ]]; do
         "2")
             PS3=''
             pseudolib_array=("SSSP" "PD04" "SG15")
-            select ipseudolib in "${pseudolib_array[@]}"; do
+            while qe_select_label ipseudolib '选择赝势库' '' "${pseudolib_array[@]}"; do
                 case $ipseudolib in
                     "SSSP"|"PD04"|"SG15") pseudolib="$ipseudolib"; qe_md_menu; break ;;
                     *) echo "请输入有效的功能编号..." >&2 ;;
@@ -119,7 +120,7 @@ while [[ "$md_arg" != "7" ]]; do
         "4")
             PS3=''
             md_fix_array=("YES" "NO")
-            select ifixbottom in "${md_fix_array[@]}"; do
+            while qe_select_label ifixbottom '固定底层原子' '' "${md_fix_array[@]}"; do
                 case $ifixbottom in
                     "YES") md_fix_bottom='YES'; qe_md_menu; break ;;
                     "NO") md_fix_bottom='NO'; qe_md_menu; break ;;
@@ -146,7 +147,7 @@ while [[ "$md_arg" != "7" ]]; do
         "6")
             PS3=''
             md_vel_array=("YES" "NO")
-            select iusevel in "${md_vel_array[@]}"; do
+            while qe_select_label iusevel '使用 ATOMICs_VELOCITIES 设置速度' '' "${md_vel_array[@]}"; do
                 case $iusevel in
                     "YES") md_use_atomic_velocities='YES'; qe_md_menu; break ;;
                     "NO") md_use_atomic_velocities='NO'; qe_md_menu; break ;;
@@ -156,14 +157,14 @@ while [[ "$md_arg" != "7" ]]; do
             ;;
     esac
     unset md_arg
-    if ! read -r md_arg; then
+    if ! qe_read_page md_arg "MD 分子动力学   $prefix" 7; then
         qe_release_structure_context_with_status 1
         return $?
     fi
     while [[ ! "$md_arg" =~ ^[0-9]+$ ]] || [[ " ${md_choice[*]} " != *" $md_arg "* ]]
     do
         echo "请输入有效的功能编号..."
-        if ! read -r md_arg; then
+        if ! qe_read_page md_arg "MD 分子动力学   $prefix" 7; then
             qe_release_structure_context_with_status 1
             return $?
         fi
@@ -177,14 +178,15 @@ if [[ "$md_arg" == "7" ]]; then
 fi
 }
 function qe_md_menu (){
-    echo " 0) 立即生成 MD 输入文件"
-    echo " 1) 设置 K 点网格，当前：$kpmesh"
-    echo " 2) 选择赝势库，当前：$pseudolib"
-    echo " 3) 设置模拟总时间，当前：${md_time_ps} ps"
-    echo " 4) 固定底层原子，当前：$md_fix_bottom"
-    echo " 5) 设置时间步长，当前：${md_timestep_fs} fs"
-    echo " 6) 使用 ATOMICs_VELOCITIES 设置团簇/分子速度，当前：$md_use_atomic_velocities"
-    echo " 7) 返回"
+    qe_rows=()
+    qe_menu_row " 0) 立即生成 MD 输入文件"
+    qe_menu_row " 1) 设置 K 点网格，当前：$kpmesh"
+    qe_menu_row " 2) 选择赝势库，当前：$pseudolib"
+    qe_menu_row " 3) 设置模拟总时间，当前：${md_time_ps} ps"
+    qe_menu_row " 4) 固定底层原子，当前：$md_fix_bottom"
+    qe_menu_row " 5) 设置时间步长，当前：${md_timestep_fs} fs"
+    qe_menu_row " 6) 使用 ATOMICs_VELOCITIES 设置团簇/分子速度，当前：$md_use_atomic_velocities"
+    qe_menu_row " 7) 返回"
 }
 
 function qe_md_pseudo_dir (){

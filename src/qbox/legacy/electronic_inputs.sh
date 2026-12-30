@@ -139,10 +139,9 @@ function qe_prepare_pdos_input_for_pdos_dir (){
 function qe_prompt_band_precision_mode (){
 	local mode
 	echo >&2
-	echo ' 请选择能带计算输入文件生成精度：' >&2
-	echo '  1) 普通计算：延续当前默认设置' >&2
-	echo '  2) 高精度计算：采用有效质量计算使用的默认精度设置' >&2
-	read -r mode || return 1
+	qe_menu_read mode '请选择能带计算输入文件生成精度：' '' '' \
+		'  1) 普通计算：延续当前默认设置' \
+		'  2) 高精度计算：采用有效质量计算使用的默认精度设置' >&2 || return $?
 	while [ "$mode" != "1" ] && [ "$mode" != "2" ]; do
 		echo ' 请输入 1 或 2。' >&2
 		read -r mode || return 1
@@ -220,7 +219,7 @@ function qe_ensure_band_inputs (){
 		need_pwin_generation=1
 	fi
 	if [ "$need_pwin_generation" == "1" ]; then
-		band_precision_mode=`qe_prompt_band_precision_mode`
+		band_precision_mode=`qe_prompt_band_precision_mode` || return $?
 		if [ "$band_precision_mode" == "high" ]; then
 			echo " 已选择：高精度能带计算输入生成。"
 		else
@@ -260,7 +259,13 @@ function qe_ensure_band_inputs (){
 		qe_print_input_generation_header "BAND/bands.in" "bands.x / 能带后处理"
 		echo " 缺少 BAND/bands.in，转入 bands.x 输入文件生成流程。"
 		echo " 将使用前缀 '${calc_prefix}' 生成 bands.x 输入文件。直接回车继续，输入 q 取消。"
-		read bandsx_confirm
+		if qe_use_terminal_menu; then
+			qe_terminal_pick bandsx_confirm "为 $calc_prefix 生成 bands.x 输入文件" 2 1 \
+				'1) 继续' '2) 取消' || return $?
+			[ "$bandsx_confirm" != 2 ] || bandsx_confirm=q
+		else
+			read -r bandsx_confirm || return 1
+		fi
 		if [ "$bandsx_confirm" == "q" ]; then
 			status=1
 		else

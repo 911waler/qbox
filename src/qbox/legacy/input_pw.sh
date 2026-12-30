@@ -2,6 +2,7 @@
 # Internal compatibility module; source via legacy/load.sh.
 
 function pwin (){
+    local -a qe_rows=()
 	local pwin_gen_status pwin_context_status pwin_submenu_status
 	local -a magarr=()
 
@@ -97,6 +98,12 @@ fi
 
 if [[ -z "$PRESET_RTASK" && "$NONINTERACTIVE_PWIN" != "1" ]]; then
 	qe_pwin_select_task || {
+		if qe_use_terminal_menu && [ -z "${QE_DIRECT_ACTION:-}" ] && [ "${RETURN_TO_EXEC_CALC:-}" != 1 ] &&
+			{ [ "${pwin_task_choice:-}" = 6 ] || [ -z "${pwin_task_choice:-}" ]; }; then
+			qe_release_structure_context_with_status 0 || return $?
+			qe_request_main_menu
+			return 0
+		fi
 		qe_release_structure_context_with_status 1
 		return $?
 	}
@@ -109,7 +116,7 @@ if [[ "$NONINTERACTIVE_PWIN" == "1" ]]; then
   # 直接选择“0) 立即生成输入文件”
   pwin_arg="0"
 else
-  if ! qe_read_choice_with_timeout pwin_arg 0; then
+  if ! qe_read_page pwin_arg "pw.x   $rtask   $prefix" 14; then
     qe_release_structure_context_with_status 1
     return $?
   fi
@@ -152,7 +159,7 @@ while [[ "$pwin_arg" != "14" ]]; do
 				"掺杂体系：费米面穿过能带，occupations='smearing'，smearing='marzari-vanderbilt'，degauss=0.01 Ry"
 				"分子：occupations='fixed'，无展宽，assume_isolated='martyna-tuckerman'"
 			)
-			select isystype in "${systype_array[@]}"; do
+			while qe_select_label isystype '设置体系类型' '' "${systype_array[@]}"; do
 				case $isystype in
 					绝缘体*)
 						systype="Insulator"
@@ -190,13 +197,21 @@ while [[ "$pwin_arg" != "14" ]]; do
 			done
 			;;
 		"3")
-            echo ' 1) PBE'
-            echo ' 2) PBE0'
-            echo ' 4) HSE06'
-            echo ' 5) pz'
-            if ! qe_read_choice ifunc '1 2 4 5' ' 请输入有效编号 1、2、4 或 5；原选项 3 已移除。'; then
-                qe_release_structure_context_with_status 1
-                return $?
+            if qe_use_terminal_menu; then
+                qe_terminal_pick ifunc '选择理论方法 / 泛函' '' '' '1) PBE' '2) PBE0' '4) HSE06' '5) pz' || {
+                    pwin_submenu_status=$?
+                    if [ "$pwin_submenu_status" != 125 ]; then
+                        qe_release_structure_context_with_status "$pwin_submenu_status"
+                        return $?
+                    fi
+                    ifunc=''
+                }
+            else
+                printf ' %s\n' '1) PBE' '2) PBE0' '4) HSE06' '5) pz'
+                if ! qe_read_choice ifunc '1 2 4 5' ' 请输入有效编号 1、2、4 或 5；原选项 3 已移除。'; then
+                    qe_release_structure_context_with_status 1
+                    return $?
+                fi
             fi
             case "$ifunc" in
                 1) func='PBE' ;;
@@ -248,7 +263,7 @@ while [[ "$pwin_arg" != "14" ]]; do
 		"10")
 			PS3=''
 			pseudolib_array=("SSSP" "PD04" "SG15")
-			select ipseudolib in "${pseudolib_array[@]}"; do
+			while qe_select_label ipseudolib '选择赝势库' '' "${pseudolib_array[@]}"; do
 				case $ipseudolib in
 					"SSSP"|"PD04"|"SG15")
 						pseudolib="$ipseudolib"
@@ -280,10 +295,9 @@ while [[ "$pwin_arg" != "14" ]]; do
 			;;
 		"13")
 			echo
-			echo ' 请选择能带 K 路径采样方式。该设置只影响 bands 任务中的 K_POINTS {crystal_b}。'
-			echo "  1) 每段固定插值点数，当前：${band_kpath_points}"
-			echo "  2) 按倒空间 K 点间距自动决定每段点数，当前：${band_kpath_spacing} 1/Angstrom"
-			if ! read -r value; then
+			if ! qe_menu_read value '能带 K 路径采样方式（仅影响 bands 的 crystal_b）' 3 '' \
+				"1) 每段固定插值点数，当前：${band_kpath_points}" \
+				"2) 按倒空间 K 点间距自动决定每段点数，当前：${band_kpath_spacing} 1/Angstrom" '3) 返回'; then
 				qe_release_structure_context_with_status 1
 				return $?
 			fi
@@ -319,6 +333,7 @@ while [[ "$pwin_arg" != "14" ]]; do
 					fi
 					band_kpath_mode='spacing'
 					;;
+				3) ;;
 				*)
 					echo ' 输入无效，保留原设置。'
 					;;
@@ -329,7 +344,7 @@ while [[ "$pwin_arg" != "14" ]]; do
 	esac
 	unset pwin_arg
 	qe_pwin_set_choices
-	if ! qe_read_choice_with_timeout pwin_arg 0; then
+	if ! qe_read_page pwin_arg "pw.x   $rtask   $prefix" 14; then
 		qe_release_structure_context_with_status 1
 		return $?
 	fi
@@ -352,21 +367,15 @@ done
 }
 function qe_pwin_select_task (){
 	echo
-	echo '请选择需要生成的 pw.x 输入文件类型：'
-	echo ' 1) SCF'
-	echo ' 2) NSCF'
-	echo ' 3) bands'
-	echo ' 4) relax'
-	echo ' 5) vc-relax'
-	echo ' 6) 返回'
-    qe_read_choice pwin_task_choice '1 2 3 4 5 6' ' 请输入有效的功能编号。' || return 1
+	qe_numbered_menu pwin_task_choice '请选择需要生成的 pw.x 输入文件类型：' ' 请输入有效的功能编号。' \
+		SCF NSCF bands relax vc-relax 返回 || return $?
 	case "$pwin_task_choice" in
 		1) rtask='energy' ;;
 		2) rtask='nscf' ;;
 		3) rtask='bands' ;;
 		4) rtask='structural optimization(relax)' ;;
 		5) rtask='cell optimization(vc-relax)' ;;
-		6) return 1 ;;
+		6|'') return 1 ;;
 	esac
 	return 0
 }
@@ -375,29 +384,26 @@ function qe_pwin_advanced_menu (){
 	local adv_choice idispcorr idipcorr iatmtype magval idftu inosym idiago value mag_type_choices
 	while true; do
 		echo
-		echo " 高级设置："
-		echo "  1) 设置色散校正，当前：$dispcorr"
-		echo "  2) 设置表面偶极校正，当前：$dipcorr"
-		echo "  3) 设置原子初始磁矩"
-		echo "  4) 设置 DFT+U，当前：$dftu"
-		echo "  5) 设置 nosym 模式，当前：$pwin_nosym"
-		echo "  6) 设置 diagonalization，当前：$(pwin_diagonalization_label)"
-		if [ "$rtask" == "energy" ] || [ "$rtask" == "energy+force+stress" ]; then
-			echo "  7) 设置 SCF conv_thr，当前：$pwin_scf_conv_thr"
-			echo "  8) 返回"
-		elif [ "$rtask" == "nscf" ] || [ "$rtask" == "bands" ]; then
-			echo "  7) 设置非自洽对角化精度，当前：$(pwin_diagonalization_accuracy_label)"
-			echo "  8) 返回"
-		else
-			echo "  7) 返回"
-		fi
-		read -r adv_choice || return 1
+		local -a advanced=(
+			"1) 设置色散校正，当前：$dispcorr"
+			"2) 设置表面偶极校正，当前：$dipcorr"
+			"3) 设置原子初始磁矩"
+			"4) 设置 DFT+U，当前：$dftu"
+			"5) 设置 nosym 模式，当前：$pwin_nosym"
+			"6) 设置 diagonalization，当前：$(pwin_diagonalization_label)"
+		)
+		case "$rtask" in
+			energy|energy+force+stress) advanced+=("7) 设置 SCF conv_thr，当前：$pwin_scf_conv_thr") ;;
+			nscf|bands) advanced+=("7) 设置非自洽对角化精度，当前：$(pwin_diagonalization_accuracy_label)") ;;
+		esac
+		local back_id=$((${#advanced[@]} + 1))
+		qe_menu_read adv_choice 'pw.x 高级设置' "$back_id" '' "${advanced[@]}" "$back_id) 返回" || return $?
 		case "$adv_choice" in
 			1)
 				PS3=""
 				dispcorr_array=("不使用" "DFT-D2" "DFT-D3" "DFT-D3(BJ)")
 				echo "注意：DFT-D3 和 DFT-D3(BJ) 与声子计算不兼容；DFT-D2 支持声子计算。"
-				select idispcorr in "${dispcorr_array[@]}"; do
+				while qe_select_label idispcorr '色散校正（声子计算不支持 DFT-D3 及 DFT-D3(BJ)）' '' "${dispcorr_array[@]}"; do
 					case $idispcorr in
 					"不使用") dispcorr='None'; break ;;
 					"DFT-D2") dispcorr='DFT-D2'; break ;;
@@ -410,7 +416,7 @@ function qe_pwin_advanced_menu (){
 			2)
 				PS3=''
 				dipcorr_array=("不使用" "saw-like potential" "ESM-bc1 (推荐)")
-				select idipcorr in "${dipcorr_array[@]}"; do
+				while qe_select_label idipcorr '表面偶极校正' '' "${dipcorr_array[@]}"; do
 					case $idipcorr in
 						"不使用") dipcorr='None'; break ;;
 						"saw-like potential") dipcorr='saw-like potential'; break ;;
@@ -420,38 +426,39 @@ function qe_pwin_advanced_menu (){
 				done
 				;;
 			3)
-				echo ' 设置初始磁矩：'
-                mag_type_choices='q'
-				for ((i=1;i<="${#atmtype[@]}";i++))
-				do
-					magarr[$i]=0
-                    mag_type_choices+=" $i"
-					echo -e " 类型$i: "${atmtype[$i]}" \t磁矩:"${magarr[$i]}" \t原子数:"${Natmtype[$i]}""
+				local -a species_rows
+				mag_type_choices='q'
+				for ((i=1;i<=${#atmtype[@]};i++)); do
+					magarr[$i]=${magarr[$i]:-0}
+					mag_type_choices+=" $i"
 				done
-				echo
-				echo ' * 磁矩定义为 (nalpha-nbeta)/(nalpha+nbeta)，范围为 -1 到 1。'
-				echo ' * 如果要设置反铁磁态，需要将同类原子拆成两组，并分别设置为 -n 和 n。'
-				echo ' * 输入 "q" 退出。'
-				echo ' 请输入需要设置磁矩的原子类型编号：'
-                qe_read_choice iatmtype "$mag_type_choices" ' 请输入有效的原子类型编号，或 q 返回。' || return 1
-                while [ "$iatmtype" != "q" ]; do
+				while true; do
+					species_rows=()
+					for ((i=1;i<=${#atmtype[@]};i++)); do
+						species_rows+=("$i) ${atmtype[$i]}   磁矩：${magarr[$i]}   原子数：${Natmtype[$i]}")
+					done
+					if qe_use_terminal_menu; then
+						qe_terminal_pick iatmtype '设置初始磁矩（-1 到 1，反铁磁态请拆分原子类型）' 0 '' \
+							"${species_rows[@]}" '0) 返回' || return $?
+						[ "$iatmtype" = 0 ] && break
+					else
+						printf '%s\n' ' 设置初始磁矩：' "${species_rows[@]}" \
+							' * 磁矩定义为 (nalpha-nbeta)/(nalpha+nbeta)，范围为 -1 到 1。' \
+							' * 如果要设置反铁磁态，需要将同类原子拆成两组，并分别设置为 -n 和 n。' \
+							' 请输入需要设置磁矩的原子类型编号，或 q 返回。'
+						qe_read_choice iatmtype "$mag_type_choices" ' 请输入有效的原子类型编号，或 q 返回。' || return 1
+						[ "$iatmtype" = q ] && break
+					fi
 					echo ' 请输入磁矩，例如 0.5'
 					read -r magval || return 1
 					magarr[$iatmtype]=$magval
-					echo
-					for ((i=1;i<="${#atmtype[@]}";i++))
-					do
-						echo -e " 类型$i: "${atmtype[$i]}" \t磁矩:"${magarr[$i]}" \t原子数:"${Natmtype[$i]}""
-					done
-					echo ' 请输入需要设置磁矩的原子类型编号：'
-                    qe_read_choice iatmtype "$mag_type_choices" ' 请输入有效的原子类型编号，或 q 返回。' || return 1
 				done
 				;;
 			4)
 				PS3=''
 				dftu_array=("不使用" "DFT+U" "DFT+U+V")
 				echo '注意：当前脚本未针对 gamma 点实现 DFT+U。'
-				select idftu in "${dftu_array[@]}"; do
+				while qe_select_label idftu 'DFT+U 设置（生成后请核对 U、V 占位值）' '' "${dftu_array[@]}"; do
 					case $idftu in
 						"不使用") dftu='No'; break ;;
 						"DFT+U") dftu='DFT+U'; echo ' 当前有效 U 参数为占位值，请手动修改输入文件。'; echo; break ;;
@@ -463,7 +470,7 @@ function qe_pwin_advanced_menu (){
 			5)
 				PS3=''
 				nosym_array=("不开启 nosym，保持 QE 默认 nosym=.false." "开启 nosym=.true.")
-				select inosym in "${nosym_array[@]}"; do
+				while qe_select_label inosym '设置 nosym' '' "${nosym_array[@]}"; do
 					case $inosym in
 						"不开启 nosym"*) pwin_nosym='No'; break ;;
 						"开启 nosym"*) pwin_nosym='Yes'; break ;;
@@ -473,20 +480,17 @@ function qe_pwin_advanced_menu (){
 				;;
 			6)
 				echo
-				echo " diagonalization 设置："
-				echo "  1) 选择 diagonalization，当前：'$pwin_diagonalization'"
-				if [ "$pwin_diagonalization" == "cg" ]; then
-					echo "  2) 设置 diago_cg_maxiter，当前：$pwin_diago_cg_maxiter"
-				else
-					echo "  2) 设置 diago_david_ndim，当前：$pwin_diago_david_ndim"
+				local iterations="设置 diago_david_ndim，当前：$pwin_diago_david_ndim"
+				if [ "$pwin_diagonalization" = cg ]; then
+					iterations="设置 diago_cg_maxiter，当前：$pwin_diago_cg_maxiter"
 				fi
-				echo "  3) 返回"
-				read -r idiago || return 1
+				qe_menu_read idiago 'diagonalization 设置' 3 '' "1) 选择 diagonalization，当前：'$pwin_diagonalization'" \
+					"2) $iterations" '3) 返回' || return $?
 				case "$idiago" in
 					1)
 						PS3=''
 						diagonalization_array=("david" "cg")
-						select value in "${diagonalization_array[@]}"; do
+						while qe_select_label value '对角化算法' '' "${diagonalization_array[@]}"; do
 							case $value in
 								"david"|"cg") pwin_diagonalization="$value"; break ;;
 								*) echo "请输入有效的功能编号..." >&2 ;;
@@ -534,16 +538,14 @@ function qe_pwin_advanced_menu (){
 					fi
 				elif [ "$rtask" == "nscf" ] || [ "$rtask" == "bands" ]; then
 					echo
-					echo " 非自洽对角化精度设置："
-					echo "  1) 设置 diago_full_acc，当前：.$pwin_diago_full_acc."
-					echo "  2) 设置 diago_thr_init，当前：$pwin_diago_thr_init"
-					echo "  3) 返回"
-					read -r idiago || return 1
+					qe_menu_read idiago '非自洽对角化精度设置' 3 '' \
+						"1) 设置 diago_full_acc，当前：.$pwin_diago_full_acc." \
+						"2) 设置 diago_thr_init，当前：$pwin_diago_thr_init" '3) 返回' || return $?
 					case "$idiago" in
 						1)
 							PS3=''
 							diago_full_acc_array=("开启 .true.（推荐，空带与占据态同精度）" "关闭 .false.")
-							select value in "${diago_full_acc_array[@]}"; do
+							while qe_select_label value '设置空带对角化精度' '' "${diago_full_acc_array[@]}"; do
 								case $value in
 									"开启 .true."*) pwin_diago_full_acc='true'; break ;;
 									"关闭 .false."*) pwin_diago_full_acc='false'; break ;;
@@ -614,14 +616,10 @@ function qe_pwin_cutoff_menu (){
 	while true; do
 		qe_pwin_refresh_cutoff_values
 		echo
-		echo " 截断能设置："
-		echo "  默认值：ecutwfc=${pwin_default_ecutwfc} Ry，ecutrho=${pwin_default_ecutrho} Ry"
-		echo "  当前值：ecutwfc=${pwin_current_ecutwfc} Ry，ecutrho=${pwin_current_ecutrho} Ry"
-		echo "  1) 设置 ecutwfc"
-		echo "  2) 设置 ecutrho"
-		echo "  3) 恢复为当前赝势推荐默认值"
-		echo "  4) 返回"
-		read -r cutoff_choice || return 1
+		qe_menu_read cutoff_choice '截断能设置（Ry）' 4 '' \
+			"1) 设置 ecutwfc，当前：$pwin_current_ecutwfc" \
+			"2) 设置 ecutrho，当前：$pwin_current_ecutrho" \
+			"3) 恢复赝势推荐值 ecutwfc=$pwin_default_ecutwfc，ecutrho=$pwin_default_ecutrho" '4) 返回' || return $?
 		case "$cutoff_choice" in
 			1)
 				echo " 请输入 ecutwfc，单位 Ry。直接回车保留当前值 ${pwin_current_ecutwfc}。"
@@ -661,47 +659,48 @@ function qe_pwin_cutoff_menu (){
 }
 
 function qe_pwin_menu (){
-	echo " 0) 立即生成输入文件"
+    qe_rows=()
+	qe_menu_row " 0) 立即生成输入文件"
 	if [ "$rtask" == "bands" ]; then
-		echo "------------------------------ band 参数 ------------------------------"
-		echo " 1) 设置体系类型，当前：$systype"
-		echo " 3) 选择理论方法/泛函，当前：$func"
-		echo " 9) 设置能带数 nbnd，当前：$(pwin_nbnd_label)"
-		echo " 10) 选择赝势库，当前：$pseudolib"
-		echo " 11) 设置 ecutwfc/ecutrho，当前：$(qe_pwin_cutoff_label)"
-		echo " 12) 高级设置"
+		qe_use_terminal_menu || echo "------------------------------ band 参数 ------------------------------"
+		qe_menu_row " 1) 设置体系类型，当前：$systype"
+		qe_menu_row " 3) 选择理论方法/泛函，当前：$func"
+		qe_menu_row " 9) 设置能带数 nbnd，当前：$(pwin_nbnd_label)"
+		qe_menu_row " 10) 选择赝势库，当前：$pseudolib"
+		qe_menu_row " 11) 设置 ecutwfc/ecutrho，当前：$(qe_pwin_cutoff_label)"
+		qe_menu_row " 12) 高级设置"
 		if [ "$band_kpath_mode" == "spacing" ]; then
-			[ "$PWIN_LOCK_BANDS_KPATH" == "1" ] || echo " 13) 设置 bands 高对称路径采样，当前：按间距 ${band_kpath_spacing} 1/Angstrom"
+			[ "$PWIN_LOCK_BANDS_KPATH" == "1" ] || qe_menu_row " 13) 设置 bands 高对称路径采样，当前：按间距 ${band_kpath_spacing} 1/Angstrom"
 		else
-			[ "$PWIN_LOCK_BANDS_KPATH" == "1" ] || echo " 13) 设置 bands 高对称路径采样，当前：每段固定 ${band_kpath_points} 点"
+			[ "$PWIN_LOCK_BANDS_KPATH" == "1" ] || qe_menu_row " 13) 设置 bands 高对称路径采样，当前：每段固定 ${band_kpath_points} 点"
 		fi
 	elif [ "$rtask" == "nscf" ]; then
-		echo "------------------------------ nscf 参数 ------------------------------"
-		echo " 1) 设置体系类型，当前：$systype"
-		echo " 3) 选择理论方法/泛函，当前：$func"
-		echo " 8) 设置 NSCF K 点网格，当前：$nscf_kpmesh（默认 SCF 网格 $kpmesh 的 2 倍）"
-		echo " 9) 设置能带数 nbnd，当前：$(pwin_nbnd_label)"
-		echo " 10) 选择赝势库，当前：$pseudolib"
-		echo " 11) 设置 ecutwfc/ecutrho，当前：$(qe_pwin_cutoff_label)"
-		echo " 12) 高级设置"
+		qe_use_terminal_menu || echo "------------------------------ nscf 参数 ------------------------------"
+		qe_menu_row " 1) 设置体系类型，当前：$systype"
+		qe_menu_row " 3) 选择理论方法/泛函，当前：$func"
+		qe_menu_row " 8) 设置 NSCF K 点网格，当前：$nscf_kpmesh（默认 SCF 网格 $kpmesh 的 2 倍）"
+		qe_menu_row " 9) 设置能带数 nbnd，当前：$(pwin_nbnd_label)"
+		qe_menu_row " 10) 选择赝势库，当前：$pseudolib"
+		qe_menu_row " 11) 设置 ecutwfc/ecutrho，当前：$(qe_pwin_cutoff_label)"
+		qe_menu_row " 12) 高级设置"
 	elif [ "$rtask" == "structural optimization(relax)" ] || [ "$rtask" == "cell optimization(vc-relax)" ] || [ "$rtask" == "cell optimization for 2D materials" ]; then
-		echo "------------------------------ relax 参数 -----------------------------"
-		echo " 1) 设置体系类型，当前：$systype"
-		echo " 3) 选择理论方法/泛函，当前：$func"
-		echo " 8) 设置 K 点网格，当前：$kpmesh"
-		echo " 10) 选择赝势库，当前：$pseudolib"
-		echo " 11) 设置 ecutwfc/ecutrho，当前：$(qe_pwin_cutoff_label)"
-		echo " 12) 高级设置"
+		qe_use_terminal_menu || echo "------------------------------ relax 参数 -----------------------------"
+		qe_menu_row " 1) 设置体系类型，当前：$systype"
+		qe_menu_row " 3) 选择理论方法/泛函，当前：$func"
+		qe_menu_row " 8) 设置 K 点网格，当前：$kpmesh"
+		qe_menu_row " 10) 选择赝势库，当前：$pseudolib"
+		qe_menu_row " 11) 设置 ecutwfc/ecutrho，当前：$(qe_pwin_cutoff_label)"
+		qe_menu_row " 12) 高级设置"
 	else
-		echo "------------------------------ scf 参数 -------------------------------"
-		echo " 1) 设置体系类型，当前：$systype"
-		echo " 3) 选择理论方法/泛函，当前：$func"
-		echo " 8) 设置 K 点网格，当前：$kpmesh"
-		echo " 10) 选择赝势库，当前：$pseudolib"
-		echo " 11) 设置 ecutwfc/ecutrho，当前：$(qe_pwin_cutoff_label)"
-		echo " 12) 高级设置"
+		qe_use_terminal_menu || echo "------------------------------ scf 参数 -------------------------------"
+		qe_menu_row " 1) 设置体系类型，当前：$systype"
+		qe_menu_row " 3) 选择理论方法/泛函，当前：$func"
+		qe_menu_row " 8) 设置 K 点网格，当前：$kpmesh"
+		qe_menu_row " 10) 选择赝势库，当前：$pseudolib"
+		qe_menu_row " 11) 设置 ecutwfc/ecutrho，当前：$(qe_pwin_cutoff_label)"
+		qe_menu_row " 12) 高级设置"
 	fi
-	echo " 14) 返回"
+	qe_menu_row " 14) 返回"
 }
 
 function qe_pwin_set_choices (){

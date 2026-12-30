@@ -217,6 +217,14 @@ def ask_zero_reference(default="fermi"):
         "vbm": "vbm",
         "none": "none",
     }
+    # Direct file execution also works outside an installed qbox package.
+    if __package__:
+        from ..terminal_menu import choose, enabled, numbered
+    if __package__ and enabled():
+        items = numbered(["Fermi level 归零", "CBM 归零", "VBM 归零", "不平移"])
+        initial = next((k for k, _ in items if choices[k] == default), "1")
+        key = choose("请选择能量零点", items, default=initial)
+        return choices.get(key)
     print("请选择能量零点：")
     print("  1) Fermi level 归零")
     print("  2) CBM 归零")
@@ -359,6 +367,8 @@ def main(argv=None):
 
     bands = read_bands(Path(args.input))
     zero_reference = decide_zero_reference(args, fermi_energy)
+    if zero_reference is None:
+        return
     labels, xcoords, label_file, xcoord_file = read_high_symmetry_points(
         Path(args.band_input) if args.band_input else None,
         Path(args.bands_output) if args.bands_output else None,

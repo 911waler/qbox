@@ -10,12 +10,8 @@ function run_qe_phonon_calculation (){
     local completed=() required=() statuses=(notrun notrun notrun notrun notrun)
     local source_args=() command_args=()
 
-    echo
-    echo ' 请选择声子计算任务：'
-    echo '  1) 声子谱'
-    echo '  2) 返回'
-    qe_read_choice choice '1 2' ' 请输入 1 或 2。' || return 1
-    if [ "$choice" = 2 ]; then
+    qe_numbered_menu choice ' 请选择声子计算任务：' ' 请输入 1 或 2。' '声子谱' '返回' || return $?
+    if [ -z "$choice" ] || [ "$choice" = 2 ]; then
         [ -n "${QE_DIRECT_ACTION:-}" ] || qe_request_main_menu
         return 0
     fi

@@ -9,6 +9,8 @@ import re
 import shlex
 import unicodedata
 
+from ..terminal_menu import choose, enabled, numbered
+
 
 RETURN_TO_MAIN = 10
 SYSTEMS = {'1': ('adsorbate', '表面/吸附模型'), '2': ('gas', '气相分子'),
@@ -34,7 +36,9 @@ def _ask(input_fn, prompt):
         raise EOFError('输入已结束；未生成本次文件。') from None
 
 
-def _choose(input_fn, output, choices, prompt, default=None):
+def _choose(input_fn, output, choices, prompt, default=None, *, back, title=None, context=()):
+    if enabled(input_fn):
+        return choose(title or prompt, choices.items(), default=default, cancel=back, context=context)
     while True:
         answer = _ask(input_fn, prompt) or default
         if answer in choices:
@@ -101,7 +105,23 @@ def parse_atom_indices(value, nat):
 
 def _edit_value(current, label, parser, input_fn, output):
     while True:
-        answer = _ask(input_fn, f'{label} [当前 {_display(current)}]（回车保留，b 返回）：')
+        prompt = f'{label} [当前 {_display(current)}]（回车保留，b 返回）：'
+        if enabled(input_fn) and parser is _boolean:
+            answer = choose(label, [('1', '是'), ('0', '否')], default='1' if current else '0',
+                            aliases={'y': '1', 'n': '0'})
+        elif enabled(input_fn) and label.startswith(('周期维度', '周期轴', '非周期轴', '轴方向')):
+            items = ([('0', '分子'), ('1', '一维'), ('2', '二维'), ('3', '三维')]
+                     if label.startswith('周期维度') else numbered('xyz'))
+            answer = choose(label, items, default=str(current))
+        elif enabled(input_fn) and parser is str and 'asr' in label.lower():
+            rules = ['no', 'simple', 'crystal', 'one-dim', 'zero-dim']
+            if 'zasr' not in label:
+                rules.append('all')
+            selected = choose(label, numbered(rules),
+                              default=str(rules.index(current) + 1) if current in rules else None)
+            answer = 'b' if selected == 'b' else rules[int(selected) - 1]
+        else:
+            answer = _ask(input_fn, prompt)
         if not answer or answer.lower() == 'b':
             return current
         try:
@@ -180,7 +200,13 @@ def _select_scf(cif, output_dir, input_fn, output):
     prompt = ('选择 SCF 编号或输入 pw.x SCF 输入文件路径' if candidates
               else '请输入 pw.x SCF 输入文件路径') + default + '：'
     while True:
-        answer = _ask(input_fn, prompt)
+        if candidates and enabled(input_fn):
+            items = numbered(scf.source for scf in candidates) + [('0', '手动输入其他 SCF 路径')]
+            answer = choose('选择 SCF 输入文件', items)
+            if answer == '0':
+                answer = _ask(input_fn, '输入 SCF 路径（b 返回）：')
+        else:
+            answer = _ask(input_fn, prompt)
         if answer.lower() == 'b':
             return None
         if not answer:
@@ -272,11 +298,14 @@ def edit_advanced(scf, settings, path_options, input_fn, output):
     while True:
         output('\n高级设置')
         fields = _advanced_fields(settings)
+        options = {}
         for key, (name, label, _) in fields.items():
             current = path_options.get(name) if name in path_options else getattr(settings, name)
-            output(f'{key}) {label}：{_display(current)}')
+            options[key] = f'{label}：{_display(current)}'
+            output(f'{key}) {options[key]}')
         output('0) 返回设置摘要')
-        choice = _choose(input_fn, output, set(fields) | {'0'}, '选择参数：', '0')
+        choice = _choose(input_fn, output, {**options, '0': '返回设置摘要'}, '选择参数：',
+                         '0', back='0', title='声子输入   高级设置')
         if choice == '0':
             return settings
         name, label, parser = fields[choice]
@@ -420,7 +449,8 @@ def _thermo(scf, system, output_dir, input_fn, output):
     if not frequencies:
         raise ValueError('未找到可用于 Shermo 的振动频率。')
     output(f'设置摘要：将 {len(frequencies)} 个 Gamma 振动模式转换为 {prefix}.shm。')
-    choice = _choose(input_fn, output, {'0', '2'}, '0) 生成（回车）  2) 返回：', '0')
+    choice = _choose(input_fn, output, {'0': '生成', '2': '返回'}, '0) 生成（回车）  2) 返回：',
+                     '0', back='2', title=f'Shermo   {len(frequencies)} 个振动模式   {prefix}.shm')
     if choice == '2':
         return False
     files = {f'{prefix}.shm': _shermo_text(scf, frequencies, selected),
@@ -440,7 +470,9 @@ def _publish(files, output_dir, input_fn, output):
         output('以下输出文件已存在：')
         for path in existing:
             output(f'  {path}')
-        choice = _choose(input_fn, output, {'0', '1'}, '1) 覆盖本批同名文件  0) 返回（默认）：', '0')
+        choice = _choose(input_fn, output, {'1': '覆盖本批同名文件', '0': '返回（默认）'},
+                         '1) 覆盖本批同名文件  0) 返回（默认）：', '0', back='0',
+                         title=f'已有 {len(existing)} 个同名文件', context=existing)
         if choice == '0':
             return None
     return write_inputs(files, output_dir, overwrite=bool(existing))
@@ -515,7 +547,8 @@ def run_interactive(source=None, *, output_dir='.', input_fn=input, output=print
             for key, (_, label) in systems.items():
                 output(f'{key}) {label}')
             output('5) 返回')
-            selected = _choose(input_fn, output, set(systems) | {'5'}, '选择体系：')
+            selected = _choose(input_fn, output, {**{k: v[1] for k, v in systems.items()}, '5': '返回'},
+                               '选择体系：', back='5', title='声子计算   选择体系')
             if selected == '5':
                 if result_only:
                     return None
@@ -532,7 +565,8 @@ def run_interactive(source=None, *, output_dir='.', input_fn=input, output=print
                     for key, (_, label) in choices.items():
                         output(f'{key}) {label}')
                     output(f'{back}) 返回')
-                    selected = _choose(input_fn, output, set(choices) | {back}, '选择目标：')
+                    selected = _choose(input_fn, output, {**{k: v[1] for k, v in choices.items()}, back: '返回'},
+                                       '选择目标：', back=back, title='声子计算   选择目标')
                     if selected == back:
                         break
                     task, _ = choices[selected]
@@ -561,8 +595,13 @@ def run_interactive(source=None, *, output_dir='.', input_fn=input, output=print
                 path_options = {'cif_file': explicit_cif or find_cif(scf.source),
                                 'points_per_segment': 20}
                 while True:
-                    _summary(scf, settings, path_options, output)
-                    choice = _choose(input_fn, output, {'0', '1', '2'}, '选择操作：', '0')
+                    summary = []
+                    _summary(scf, settings, path_options, summary.append)
+                    for line in summary:
+                        output(line)
+                    choice = _choose(input_fn, output, {'0': '生成', '1': '高级设置', '2': '返回'},
+                                     '选择操作：', '0', back='2', title='声子输入   设置摘要',
+                                     context=[line for line in summary[2:-4] if line.startswith('  ')])
                     if choice == '2':
                         break
                     if choice == '1':

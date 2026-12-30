@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import sys
 
+from ..terminal_menu import choose, enabled, numbered
 from .wannier_cif import generate_scf_from_cif
 from .wannier_sources import find_existing_qe
 from .wannier_help import FIELD_HELP
@@ -72,7 +73,16 @@ def _edit_choice(mapping, key, label, field, input_fn, output):
             else '回车暂不设置')
     clear = ('；- 恢复默认' if field.get('default') is not None else '；- 清空可选值') if clearable else ''
     while True:
-        answer = input_fn(f'请输入 1–{len(choices)}（{keep}{clear}；b 取消）：').strip()
+        items = numbered(_choice_label(key, v) + ('（当前选择）' if v == current else '') for v in choices)
+        initial = str(choices.index(current) + 1) if current in choices else None
+        if clearable:
+            items.append(('-', clear.lstrip('；- ')))
+        if current is None and not field.get('required'):
+            items.append(('b', '暂不设置'))
+            initial = 'b'
+        answer = choose(label, items, input_fn=input_fn, default=initial,
+                        aliases={'0': '2', 'y': '1', 'n': '2'} if field['type'] == 'bool' else None,
+                        prompt=f'请输入 1–{len(choices)}（{keep}{clear}；b 取消）：')
         if answer == 'b':
             return False
         if not answer:
@@ -291,7 +301,9 @@ def _projects(config, direction, input_fn, output):
         mark = '*' if task in config.get('tasks', []) else ' '
         output(f'{index}) {mark} {TASKS[task]["label"]}')
     while True:
-        answer = input_fn('输入项目编号，以空格分隔（回车保留；b 返回）：').strip()
+        answer = choose('Wannier90   计算项目', numbered(TASKS[t]['label'] for t in choices),
+                        input_fn=input_fn, prompt='输入项目编号，以空格分隔（回车保留；b 返回）：',
+                        checked=[str(choices.index(t) + 1) for t in config.get('tasks', []) if t in choices])
         if answer == 'b':
             return
         if not answer:
@@ -339,7 +351,8 @@ def _complete_structure(config, input_fn, output):
         for index, candidate in enumerate(candidates, 1):
             output(f'{index}) {candidate.name}')
         while True:
-            choice = input_fn('文件编号（b 返回）：').strip()
+            choice = choose('选择与 CIF 一致的 QE 输入', numbered(c.name for c in candidates),
+                            input_fn=input_fn, prompt='文件编号（b 返回）：')
             if choice in ('b', 'q', ''):
                 return False
             if choice.isdigit() and 1 <= int(choice) <= len(candidates):
@@ -459,7 +472,9 @@ def _scan_outputs(config, input_fn, output, *, force=False):
         for index, candidate in enumerate(records, 1):
             output(f'{index}) {_output_label(candidate, config)}')
         while True:
-            choice = input_fn('输出文件编号（回车或 0 暂不读取；b 返回）：').strip()
+            choice = choose('选择已完成的 QE 输出',
+                            numbered(_output_label(c, config) for c in records) + [('0', '暂不读取')],
+                            default='0', input_fn=input_fn, prompt='输出文件编号（回车或 0 暂不读取；b 返回）：')
             if choice in ('', '0', 'b'):
                 return
             if choice.isdigit() and 1 <= int(choice) <= len(records):
@@ -568,7 +583,8 @@ def _sources(config, input_fn, output):
 def _path_editor(input_fn, output):
     output('1) 自动高对称路径（SeeK-path）  2) 手动输入')
     while True:
-        choice = input_fn('路径方式（1 / 2；b 返回）：').strip()
+        choice = choose('高对称路径', numbered(['自动生成（SeeK-path）', '手动输入']),
+                        input_fn=input_fn, prompt='路径方式（1 / 2；b 返回）：')
         if choice in ('b', ''):
             return None
         if choice in ('1', 'a'):
@@ -671,11 +687,14 @@ def _parameters(config, input_fn, output):
         if not keys:
             output('当前项目无需额外专用参数。')
             return
+        items = []
         for index, key in enumerate(keys, 1):
             field = fields[key]
             shown = _task_setting(config, key, field)
-            output(f'{index}) {FIELD_HELP[key]["label"]}：{shown} ({key})')
-        selection = input_fn('参数编号（0 或 b 返回）：').strip()
+            items.append((str(index), f'{FIELD_HELP[key]["label"]}：{shown} ({key})'))
+            output(f'{index}) {items[-1][1]}')
+        selection = choose('当前计算项目的专用参数', items + [('0', '返回')], default='0',
+                           input_fn=input_fn, prompt='参数编号（0 或 b 返回）：')
         if selection in ('0', 'b', ''):
             return
         if not selection.isdigit() or not 1 <= int(selection) <= len(keys):
@@ -745,13 +764,16 @@ def _convergence(config, input_fn, output):
     while True:
         effective = {**config, **model_settings(config)}
         keys = list(fields)
+        items = []
         for index, key in enumerate(keys, 1):
             field = fields[key]
             if key not in config:
                 field = {**field, 'display_origin': '模板默认值'}
-            output(f'{index}) {FIELD_HELP[key]["label"]}：{_setting(effective, key, field)} ({key})')
+            items.append((str(index), f'{FIELD_HELP[key]["label"]}：{_setting(effective, key, field)} ({key})'))
+            output(f'{index}) {items[-1][1]}')
         output('0) 返回')
-        choice = input_fn('迭代设置编号（0 或 b 返回）：').strip()
+        choice = choose('迭代与收敛', items + [('0', '返回')], default='0',
+                        input_fn=input_fn, prompt='迭代设置编号（0 或 b 返回）：')
         if choice in ('0', 'b', ''):
             return
         if not choice.isdigit() or not 1 <= int(choice) <= len(keys):
@@ -786,19 +808,22 @@ def _bands(config, input_fn, output):
             count = None
             output('暂时无法检查投影计数：' + str(error))
         effective = _effective_basis(config, target)
-        output('\n1) QE 能带总数 nbnd：' + _setting(config, 'nbnd', {'required': True}))
-        output('2) 初始轨道投影：' + _setting(effective, 'projections', {'required': True}))
-        output('3) 最终局域轨道数 num_wann：' + _setting(effective, 'num_wann', {'required': True}))
-        output('4) 排除部分 QE 能带：' + _setting(effective, 'exclude_bands'))
-        output('5) 只保留部分投影：' + _setting(effective, 'select_projections'))
-        if 'shift_current' in config.get('tasks', []):
-            output('6) 迭代与收敛')
-        else:
-            output('6) 最大迭代次数：局域化 ' + _setting(config, 'num_iter') + '；解纠缠 ' + _setting(config, 'dis_num_iter'))
-        output('0) 返回')
-        if count is not None:
-            output(f'投影展开数：{count}')
-        selection = input_fn('设置编号（0 或 b 返回）：').strip()
+        items = numbered([
+            'QE 能带总数 nbnd：' + _setting(config, 'nbnd', {'required': True}),
+            '初始轨道投影：' + _setting(effective, 'projections', {'required': True}),
+            '最终局域轨道数 num_wann：' + _setting(effective, 'num_wann', {'required': True}),
+            '排除部分 QE 能带：' + _setting(effective, 'exclude_bands'),
+            '只保留部分投影：' + _setting(effective, 'select_projections'),
+            '迭代与收敛' if 'shift_current' in config.get('tasks', []) else
+            '最大迭代次数：局域化 ' + _setting(config, 'num_iter') + '；解纠缠 ' + _setting(config, 'dis_num_iter'),
+        ]) + [('0', '返回')]
+        for code, label in items:
+            output(f'{code}) {label}')
+        context = [f'投影展开数：{count}'] if count is not None else []
+        for line in context:
+            output(line)
+        selection = choose('能带数与局域轨道', items, default='0', context=context,
+                           input_fn=input_fn, prompt='设置编号（0 或 b 返回）：')
         if selection in ('0', 'b', ''):
             return
         if selection == '1':
@@ -843,7 +868,10 @@ def edit_projections(config, target, input_fn, output):
             output(f'投影实际展开数：{count}')
         output('1) 为某种原子的全部原子添加  2) 为单个原子添加')
         output('3) 手动输入投影表达式（高级）  4) 清空  0) 保存并返回  b) 放弃本次编辑')
-        choice = input_fn('投影设置编号：').strip()
+        choice = choose('初始轨道投影', numbered(['为某种元素的全部原子添加', '为单个原子添加',
+                        '手动输入投影表达式（高级）', '清空']) + [('0', '保存并返回'), ('b', '放弃本次编辑')],
+                        input_fn=input_fn, prompt='投影设置编号：', default='0',
+                        context=['当前投影：' + _value(projections)])
         if choice == 'b':
             return
         if choice in ('0', ''):
@@ -856,20 +884,26 @@ def edit_projections(config, target, input_fn, output):
             continue
         if choice in ('1', '2'):
             if choice == '1':
-                for index, label in enumerate(parsed.species, 1):
-                    atoms = sum(atom[0] == label for atom in parsed.atoms)
-                    output(f'{index}) {label}（共 {atoms} 个原子）')
-                limit = len(parsed.species)
+                labels = [f'{label}（共 {sum(a[0] == label for a in parsed.atoms)} 个原子）'
+                          for label in parsed.species]
+                title = '原子类型编号'
             else:
                 output('原子坐标（晶胞分数坐标）：')
-                for index, (label, coords) in enumerate(parsed.atoms, 1):
-                    output(f'{index}) {label}  {_value(coords)}')
-                limit = len(parsed.atoms)
-            selected = {}
-            if not _edit(selected, 'index', '原子类型编号' if choice == '1' else '原子编号',
-                         {'type': 'int', 'min': 1, 'max': limit, 'required': True}, input_fn, output):
-                continue
-            index = selected['index']
+                labels = [f'{label}  {_value(coords)}' for label, coords in parsed.atoms]
+                title = '原子编号'
+            if enabled(input_fn):
+                answer = choose(title, numbered(labels))
+                if answer == 'b':
+                    continue
+                index = int(answer)
+            else:
+                for index, label in enumerate(labels, 1):
+                    output(f'{index}) {label}')
+                selected = {}
+                if not _edit(selected, 'index', title,
+                             {'type': 'int', 'min': 1, 'max': len(labels), 'required': True}, input_fn, output):
+                    continue
+                index = selected['index']
             location = parsed.species[index - 1] if choice == '1' else f'atom:{index}'
             output('轨道：s、p、d、f、sp、sp2、sp3、sp3d、sp3d2；多组以分号分隔。')
             orbitals = input_fn('轨道组合（b 返回）：').strip()
@@ -1007,17 +1041,18 @@ def _windows(config, input_fn, output):
     windows = copy.deepcopy(_basis_value(config, target, 'windows') or {})
     original = copy.deepcopy(windows)
     while True:
-        output('\n能量零点：' + _window_zero(windows))
+        context = ['能量零点：' + _window_zero(windows)]
         for prefix, label in (('dis_win', '外窗'), ('dis_froz', '冻结窗')):
             defaults = (config.get('window_defaults') or {}).get('values')
-            output(label + '：' + _window_setting(windows, prefix, defaults))
-        output('1) 清空能窗（默认全部能带）')
-        output('2) 外窗')
-        output('3) 冻结窗')
-        output('4) 能量零点 / EF')
-        output('5) 清空冻结窗')
-        output('0) 返回')
-        choice = input_fn('能窗设置编号（0 或 b 返回）：').strip()
+            context.append(label + '：' + _window_setting(windows, prefix, defaults))
+        items = numbered(['清空能窗（默认全部能带）', '外窗', '冻结窗', '能量零点 / EF', '清空冻结窗'])
+        items.append(('0', '返回'))
+        for line in context:
+            output(line)
+        for code, label in items:
+            output(f'{code}) {label}')
+        choice = choose('能量筛选范围', items, context=context, default='0',
+                        input_fn=input_fn, prompt='能窗设置编号（0 或 b 返回）：')
         if choice in ('0', 'b', ''):
             if windows != original:
                 target['windows'] = windows
@@ -1167,7 +1202,11 @@ def _generate(config, input_fn, output):
             output('已有同名文件：' + '、'.join(conflicts))
             prompt = ('同名文件：1) 备份到 bak/ 后覆盖  2) 改名  3) 取消 [3]：' if expected is not None
                       else '非普通文件冲突：2) 改名  3) 取消 [3]：')
-            decision = input_fn(prompt).strip() or '3'
+            actions = [('2', '改名'), ('3', '取消')]
+            if expected is not None:
+                actions.insert(0, ('1', '备份到 bak/ 后覆盖'))
+            decision = choose(f'已有 {len(conflicts)} 个同名文件', actions, context=conflicts,
+                              input_fn=input_fn, prompt=prompt, default='3', cancel='3') or '3'
             if decision == '2':
                 if config.get('mode') == 'existing':
                     output('已有结果必须保留 seed；请取消并移动输入，或切换到新建模式。')
@@ -1237,7 +1276,9 @@ def run_interactive(config, input_fn=input, output=print, *, return_to_main_stat
                 output('Wannier90 输入生成：选择计算方向')
                 for index, item in enumerate(DIRECTIONS, 1):
                     output(f'{index}) {item["label"]}')
-                choice = input_fn('方向编号（q 返回主菜单）：').strip()
+                choice = choose('Wannier90   选择计算方向',
+                                numbered(item['label'] for item in DIRECTIONS) + [('0', '返回主菜单')],
+                                input_fn=input_fn, prompt='方向编号（q 返回主菜单）：', cancel='q')
                 if choice in ('q', 'b', '0'):
                     return return_to_main_status
                 if not choice.isdigit() or not 1 <= int(choice) <= len(DIRECTIONS):
@@ -1259,7 +1300,10 @@ def run_interactive(config, input_fn=input, output=print, *, return_to_main_stat
             output('当前项目：' + '、'.join(TASKS[task]['label'] for task in config['tasks']))
             for line in PARAMETER_MENU:
                 output(line)
-            choice = input_fn('参数菜单：').strip()
+            choice = choose('Wannier90   ' + direction['label'],
+                            [line.split(') ', 1) for line in PARAMETER_MENU], input_fn=input_fn,
+                            prompt='参数菜单：',
+                            context=['当前项目：' + '、'.join(TASKS[t]['label'] for t in config['tasks'])])
             if choice == 'q':
                 return return_to_main_status
             if choice == 'b':

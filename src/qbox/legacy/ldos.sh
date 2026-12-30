@@ -32,7 +32,7 @@ function redraw_qe_ldos_plot (){
 
 	echo
 	echo ' 该功能只重绘已有 LDOS 图，不重新运行 scf/projwfc。'
-	plot_scope=`qe_prompt_plot_data_scope "LDOS 图"`
+	plot_scope=`qe_prompt_plot_data_scope "LDOS 图"` || return $?
 	if [ "$plot_scope" == "calcdir" ]; then
 		ldos_dir="LDOS"
 		fermi_from_args="scf.out nscf.out"
@@ -55,7 +55,7 @@ function redraw_qe_ldos_plot (){
 		return 1
 	fi
 
-	ldos_zero_reference=`qe_prompt_energy_reference "LDOS 图"`
+	ldos_zero_reference=`qe_prompt_energy_reference "LDOS 图"` || return $?
 	output_prefix="${ldos_file%.*}"
 	if [[ "$ldos_file" == *.dat ]]; then
 		output_prefix="${ldos_file%.dat}"
@@ -172,7 +172,7 @@ function run_qe_ldos_calculation (){
 			projwfc_threads=`qe_prompt_positive_int_default " projwfc.x MPI 进程数 N3 [回车 ${recommended_projwfc_threads}]：" "$recommended_projwfc_threads"` || return 1
 		fi
 	fi
-	ldos_zero_reference=`qe_prompt_energy_reference "LDOS 图"`
+	ldos_zero_reference=`qe_prompt_energy_reference "LDOS 图"` || return $?
 
 	mkdir -p LDOS
 	scf_input="${calc_prefix}.scf.in"
