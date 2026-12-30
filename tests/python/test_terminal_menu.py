@@ -15,7 +15,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 from qbox.registry import TASKS
-from qbox.terminal_menu import Menu
+from qbox.terminal_menu import CANCEL, Field, Menu, TaskMenu
 
 
 class MenuTests(unittest.TestCase):
@@ -94,6 +94,34 @@ class MenuTests(unittest.TestCase):
         self.assertEqual(menu.press("\r"), "0")
         self.assertNotIn("\x1b", "".join(text for _, text in menu.lines(80, 24)))
 
+    def test_field_editing_and_defaults(self):
+        field = Field("前缀", "SiC-4H-11714", kind="prefix")
+        self.assertEqual(field.press("\r"), "SiC-4H-11714")
+        for key in ["left", "\x7f", "9", "end", "q"]:
+            field.press(key)
+        self.assertEqual(field.press("\r"), "SiC-4H-11794q")
+        field.press("\x15")
+        for key in "abc/def":
+            field.press(key)
+        self.assertIsNone(field.press("\r"))
+        self.assertIn("前缀", field.error)
+        field = Field("路径")
+        for key in "样品 q1.cif":
+            field.press(key)
+        self.assertEqual(field.press("\r"), "样品 q1.cif")
+        self.assertIs(field.press("escape"), CANCEL)
+
+    def test_all_prefix_tasks_support_override_and_back(self):
+        for code in ("12", "13", "14", "15", "16", "17"):
+            menu = TaskMenu("SiC")
+            for key in code + "\r":
+                self.assertIsNone(menu.press(key))
+            self.assertIsNone(menu.press("escape"))
+            self.assertEqual(menu.items[menu.row][0], code)
+            for key in "\rquartz":
+                self.assertIsNone(menu.press(key))
+            self.assertEqual(menu.press("\r"), code + "\tquartz")
+
     def test_small_terminal_scrolls_with_the_selection(self):
         menu = Menu()
         menu.press("end")
@@ -141,6 +169,82 @@ class TerminalTests(unittest.TestCase):
     def finish(self, status=0):
         self.assertEqual(self.proc.wait(timeout=10), status)
         self.assertEqual(termios.tcgetattr(self.slave), self.saved)
+
+    def test_prefix_in_same_panel_preserves_task_and_validates_in_place(self):
+        script = """
+            source "$1"
+            touch SiC-4H-11714.cif
+            qe_generate_pwin_for_task() { echo "selected=$1"; return 1; }
+            qe_main SiC-4H-11714.cif
+        """
+        self.launch("bash", "-c", script, "test", ROOT / "qbox")
+        self.expect("输入文件生成")
+        os.write(self.master, b"12\r")
+        self.assertNotIn(b"\x1b[?1049l", self.expect("计算文件前缀"))
+        self.expect("SiC-4H-11714")
+        os.write(self.master, b"../bad\r")
+        self.assertNotIn(b"\x1b[?1049l", self.expect("前缀只能"))
+        os.write(self.master, b"\x1b")
+        self.assertNotIn(b"\x1b[?1049l", self.expect("qbox --task scf"))
+        os.write(self.master, b"\r\r")
+        self.expect("selected=SiC-4H-11714")
+        self.finish(1)
+
+    def test_no_prefix_default_and_escape_do_not_create_work(self):
+        self.launch()
+        self.expect("输入文件生成")
+        os.write(self.master, b"17\r\r")
+        self.expect("请填写计算文件前缀")
+        os.write(self.master, b"\x1b")
+        self.expect("qbox --task optics")
+        os.write(self.master, b"q")
+        self.finish()
+        self.assertFalse((self.root / "Epsilon").exists())
+
+    def test_direct_prefix_and_structure_can_be_cancelled(self):
+        self.launch("bash", "-c", 'touch sample.cif; exec "$1" --task 12 sample.cif', "test", ROOT / "qbox")
+        self.expect("计算文件前缀")
+        os.write(self.master, b"\r")
+        self.expect("sample.scf.in")
+        self.expect("qbox   参数输入")
+        os.write(self.master, b"\x1b")
+        self.finish()
+        self.assertFalse((self.root / "sample.scf.in").exists())
+
+    def test_chinese_filename_and_q_remain_editable_text(self):
+        self.launch()
+        self.expect("输入文件生成")
+        os.write(self.master, b"41\r")
+        self.expect("qbox   参数输入")
+        os.write(self.master, "样品q.cif\r".encode())
+        self.expect("找不到输入文件 样品q.cif")
+        self.finish(1)
+
+    def test_epsilon_field_escape_keeps_previous_value(self):
+        self.launch(ROOT / "qbox", "--task", "9")
+        self.expect("epsilon.x 输入文件设置")
+        os.write(self.master, b"1\r")
+        self.expect("计算文件前缀。直接回车使用")
+        os.write(self.master, b"unused\x1b")
+        self.expect("epsilon.x 输入文件设置")
+        os.write(self.master, b"0\r")
+        self.finish()
+        self.assertNotIn("unused", (self.root / "epsilon.in").read_text())
+
+    def test_integer_editor_validates_and_returns_only_answer(self):
+        script = """
+            source "$1"
+            qe_menu_terminal=1
+            answer=$(qe_prompt_positive_int_default "MPI 进程数" 16) || exit $?
+            echo "result=$answer"
+        """
+        self.launch("bash", "-c", script, "test", ROOT / "qbox")
+        self.expect("MPI 进程数")
+        os.write(self.master, b"0\r")
+        self.expect("请输入正整数")
+        os.write(self.master, b"\x1524\r")
+        self.expect("result=24")
+        self.finish()
 
     def test_numeric_dispatch_leaves_pasted_filename_for_workflow(self):
         self.launch()

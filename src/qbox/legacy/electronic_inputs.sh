@@ -17,8 +17,12 @@ function qe_generate_pwin_for_task (){
 			structure_label=`basename "$structure_file"`
 			echo
 			echo " 将使用结构文件 '$structure_label' 生成 ${required_file}。"
-			echo ' 如需改用其他结构文件，请输入文件名；直接回车使用上述文件。'
-			read user_structure_file
+			if qe_use_terminal_menu; then
+				qe_read_field user_structure_file "生成 ${required_file} 的结构文件" "$structure_file" || return $?
+			else
+				echo ' 如需改用其他结构文件，请输入文件名；直接回车使用上述文件。'
+				read user_structure_file || return 1
+			fi
 			if [ -n "$user_structure_file" ]; then
 				structure_file="$user_structure_file"
 			fi
@@ -28,13 +32,11 @@ function qe_generate_pwin_for_task (){
 	if [ -z "$structure_file" ]; then
 		echo
 		echo " 未找到可自动识别的结构文件 ${calc_prefix}.cif/.gjf/.xyz/.vasp/.pdb。"
-		echo " 请输入用于生成 ${required_file} 的结构文件。"
-		read structure_file
+		qe_read_field structure_file " 请输入用于生成 ${required_file} 的结构文件。" || return $?
 	fi
 
 	while [ -z "$structure_file" ] || [ ! -f "$structure_file" ]; do
-		echo " 错误：未找到结构文件 '$structure_file'。请重新输入。"
-		read structure_file
+		qe_read_field structure_file " 错误：未找到结构文件 '$structure_file'。请重新输入。" || return $?
 	done
 
 	qe_auto_convert_vasp_to_cif "$structure_file" || return 1

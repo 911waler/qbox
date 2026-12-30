@@ -140,13 +140,11 @@ function epsilonin (){
 				return 0
 				;;
 			"1")
-				echo " 请输入计算文件前缀。直接回车使用：${calc_prefix}"
-				read -r value || return 1
+				qe_read_field value " 请输入计算文件前缀。直接回车使用：${calc_prefix}" "${calc_prefix}" prefix || { [ "$?" = 125 ] && continue; return 1; }
 				[ -n "$value" ] && calc_prefix="$value"
 				;;
 			"2")
-				echo " 请输入 outdir。直接回车使用：${outdir}"
-				read -r value || return 1
+				qe_read_field value " 请输入 outdir。直接回车使用：${outdir}" || { [ "$?" = 125 ] && continue; return 1; }
 				[ -n "$value" ] && outdir="$value"
 				;;
 			"3")
@@ -164,19 +162,16 @@ function epsilonin (){
 				;;
 			"4")
 				echo ' intersmear 控制带间跃迁展宽；越大谱越平滑但细节更少。常用 0.10-0.50 eV。'
-				echo " 请输入 intersmear，单位 eV。直接回车使用：${intersmear}"
-				read -r value || return 1
+				qe_read_field value " 请输入 intersmear，单位 eV。直接回车使用：${intersmear}" || { [ "$?" = 125 ] && continue; return 1; }
 				if echo "$value" | awk '$1 ~ /^[-+]?[0-9]*\.?[0-9]+$/ && $1 >= 0 {exit 0} {exit 1}'; then intersmear="$value"; fi
 				;;
 			"5")
 				echo ' intrasmear 是带内展宽；半导体/绝缘体通常设 0.0，金属体系才需要考虑非零值。'
-				echo " 请输入 intrasmear，单位 eV。直接回车使用：${intrasmear}"
-				read -r value || return 1
+				qe_read_field value " 请输入 intrasmear，单位 eV。直接回车使用：${intrasmear}" || { [ "$?" = 125 ] && continue; return 1; }
 				if echo "$value" | awk '$1 ~ /^[-+]?[0-9]*\.?[0-9]+$/ && $1 >= 0 {exit 0} {exit 1}'; then intrasmear="$value"; fi
 				;;
 			"6")
-				echo " 请输入 wmin wmax，单位 eV。直接回车使用：${wmin} ${wmax}"
-				read -r value || return 1
+				qe_read_field value " 请输入 wmin wmax，单位 eV。直接回车使用：${wmin} ${wmax}" || { [ "$?" = 125 ] && continue; return 1; }
 				if echo "$value" | awk 'NF==2 && $1 ~ /^[-+]?[0-9]*\.?[0-9]+$/ && $2 ~ /^[-+]?[0-9]*\.?[0-9]+$/ && $2>$1 {exit 0} {exit 1}'; then
 					wmin=`echo "$value" | awk '{print $1}'`
 					wmax=`echo "$value" | awk '{print $2}'`
@@ -184,22 +179,19 @@ function epsilonin (){
 				;;
 			"7")
 				echo ' nw 是能量网格点数；越大输出分辨率越高。常用 1000-3000。'
-				echo " 请输入 nw。直接回车使用：${nw}"
-				read -r value || return 1
+				qe_read_field value " 请输入 nw。直接回车使用：${nw}" || { [ "$?" = 125 ] && continue; return 1; }
 				if echo "$value" | awk '$1 ~ /^[0-9]+$/ && $1 > 0 {exit 0} {exit 1}'; then nw="$value"; fi
 				;;
 			"8")
 				echo ' nbndmax=0 表示不限制上限；吸收谱通常需要 NSCF 中设置足够大的 nbnd。'
-				echo " 请输入 nbndmin nbndmax。直接回车使用：${nbndmin} ${nbndmax}"
-				read -r value || return 1
+				qe_read_field value " 请输入 nbndmin nbndmax。直接回车使用：${nbndmin} ${nbndmax}" || { [ "$?" = 125 ] && continue; return 1; }
 				if echo "$value" | awk 'NF==2 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {exit 0} {exit 1}'; then
 					nbndmin=`echo "$value" | awk '{print $1}'`
 					nbndmax=`echo "$value" | awk '{print $2}'`
 				fi
 				;;
 			"9")
-				echo " 请输入 shift，单位 eV。直接回车使用：${shift}"
-				read -r value || return 1
+				qe_read_field value " 请输入 shift，单位 eV。直接回车使用：${shift}" || { [ "$?" = 125 ] && continue; return 1; }
 				if echo "$value" | awk '$1 ~ /^[-+]?[0-9]*\.?[0-9]+$/ {exit 0} {exit 1}'; then shift="$value"; fi
 				;;
 			"10")
@@ -578,8 +570,7 @@ function qe_generate_ldos_input (){
 				;;
 			"2")
 				echo
-				echo " 请输入计算文件前缀。直接回车使用：${calc_prefix:-${info_prefix}}"
-				read -r value || return 1
+				qe_read_field value " 请输入计算文件前缀。直接回车使用：${calc_prefix:-${info_prefix}}" "${calc_prefix:-${info_prefix}}" prefix || { [ "$?" = 125 ] && continue; return 1; }
 				if [ -n "$value" ]; then
 					calc_prefix="$value"
 					prefix_override="$value"
@@ -649,8 +640,7 @@ function qe_generate_ldos_input (){
 				else
 					echo ' 未读取到 Fermi level，请确认 nscf.out、*nscf.out、scf.out 或 *scf.out 中包含 Fermi 信息。'
 				fi
-				echo " 请输入 Fermi 两侧能量宽度，单位 eV。直接回车使用：${width}"
-				read -r value || return 1
+				qe_read_field value " 请输入 Fermi 两侧能量宽度，单位 eV。直接回车使用：${width}" || { [ "$?" = 125 ] && continue; return 1; }
 				if echo "$value" | awk '$1 ~ /^[-+]?[0-9]*\.?[0-9]+$/ && $1 > 0 {exit 0} {exit 1}'; then
 					width="$value"
 				elif [ -n "$value" ]; then

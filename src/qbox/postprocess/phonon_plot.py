@@ -9,7 +9,7 @@ import sys
 import numpy as np
 
 from qbox.io.matdyn import read_frequencies
-from qbox.terminal_menu import choose, enabled, numbered
+from qbox.terminal_menu import choose, enabled, numbered, read_text
 
 
 def _label(value):
@@ -148,7 +148,7 @@ def plot_files(files, options=None, *, output_prefix=None, output=print):
 
 def _ask(input_fn, prompt):
     try:
-        return input_fn(prompt).strip()
+        return read_text(prompt, input_fn=input_fn).strip()
     except (EOFError, StopIteration):
         raise EOFError('输入已结束；未执行绘图。') from None
 

@@ -102,7 +102,7 @@ class EntrypointTests(unittest.TestCase):
         result = subprocess.run(["bash", str(PACKAGE / "bin" / "qbox"), "--version"],
                                 cwd="/tmp", env=self.env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), "qbox 0.1.4")
+        self.assertEqual(result.stdout.strip(), "qbox 0.1.5")
 
     def make_offline_python(self, directory):
         release = Path(directory) / "release"

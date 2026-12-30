@@ -9,7 +9,7 @@ import re
 import shlex
 import unicodedata
 
-from ..terminal_menu import choose, enabled, numbered
+from ..terminal_menu import choose, enabled, numbered, read_text
 
 
 RETURN_TO_MAIN = 10
@@ -31,7 +31,7 @@ class PhononPreparation:
 
 def _ask(input_fn, prompt):
     try:
-        return input_fn(prompt).strip()
+        return read_text(prompt, input_fn=input_fn, cancel='b' if 'b 返回' in prompt else None).strip()
     except (EOFError, StopIteration):
         raise EOFError('输入已结束；未生成本次文件。') from None
 

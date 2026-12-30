@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 
+from ..terminal_menu import read_text
 from .wannier_inputs import parse_qe
 
 
@@ -72,7 +73,7 @@ def _child_environment(input_fn, output):
         output('相对路径按调用时的当前目录解析；此次选择仅用于本次 SCF 向导。')
         while True:
             try:
-                answer = input_fn('赝势总目录（回车或 b 取消）：').strip()
+                answer = read_text('赝势总目录（回车或 b 取消）：', input_fn=input_fn, cancel='b').strip()
             except EOFError:
                 return None
             if answer in ('', 'b'):
@@ -124,7 +125,7 @@ def _publish(staged, directory, name, input_fn, output):
         except FileExistsError:
             output(f'已有同名文件，未覆盖：{target}')
             try:
-                answer = input_fn('请输入新的 SCF 文件名（例如 model-new.scf.in；回车或 b 取消）：').strip()
+                answer = read_text('请输入新的 SCF 文件名（例如 model-new.scf.in；回车或 b 取消）：', input_fn=input_fn, cancel='b').strip()
             except EOFError:
                 return None
             if answer in ('', 'b'):

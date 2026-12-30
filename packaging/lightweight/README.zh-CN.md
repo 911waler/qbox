@@ -10,9 +10,9 @@ ensurepip 支持）和首次下载科学依赖的网络。安装器不执行 apt
 从可信渠道取得归档和 `.sha256`，在下载目录运行（替换实际版本）：
 
 ```bash
-sha256sum -c qbox-0.1.4-linux-installer.tar.gz.sha256
-tar -xzf qbox-0.1.4-linux-installer.tar.gz
-cd qbox-0.1.4-linux-installer
+sha256sum -c qbox-0.1.5-linux-installer.tar.gz.sha256
+tar -xzf qbox-0.1.5-linux-installer.tar.gz
+cd qbox-0.1.5-linux-installer
 bash install.sh --help
 ```
 

@@ -6,13 +6,14 @@ function run_qe_scf_calculation (){
 	local scf_command scf_status recalc_completed stage_rc
 
 	echo
-	calc_prefix=`qe_prompt_calc_prefix`
+	calc_prefix=`qe_prompt_calc_prefix` || return $?
 	scf_input="${calc_prefix}.scf.in"
 
 	if [ ! -f "$scf_input" ]; then
 		echo
 		echo " 缺少 ${scf_input}，转入 pw.x SCF 输入文件生成流程。"
 		qe_generate_pwin_for_task "$calc_prefix" "energy" "$scf_input" || {
+			[ "$?" != 125 ] || return 125
 			echo ' 错误：SCF 输入文件生成失败。'
 			return 1
 		}
@@ -41,9 +42,9 @@ function run_qe_scf_calculation (){
 		recommended_threads=`qe_recommend_pw_threads "$calc_prefix" "scf"`
 		atom_count=`qe_estimate_atom_count "$calc_prefix"`
 		if [ -n "$atom_count" ]; then
-			pw_threads=`qe_prompt_positive_int_default " SCF pw.x MPI 进程数 N1 [原子数 ${atom_count}，回车 ${recommended_threads}]：" "$recommended_threads"` || return 1
+			pw_threads=`qe_prompt_positive_int_default " SCF pw.x MPI 进程数 N1 [原子数 ${atom_count}，回车 ${recommended_threads}]：" "$recommended_threads"` || return $?
 		else
-			pw_threads=`qe_prompt_positive_int_default " SCF pw.x MPI 进程数 N1 [回车 ${recommended_threads}]：" "$recommended_threads"` || return 1
+			pw_threads=`qe_prompt_positive_int_default " SCF pw.x MPI 进程数 N1 [回车 ${recommended_threads}]：" "$recommended_threads"` || return $?
 		fi
 
 		scf_command="mpirun -np ${pw_threads} pw.x -in ${scf_input} 2>&1 | tee scf.out"
@@ -75,7 +76,7 @@ function run_qe_band_calculation (){
 	local recalc_completed all_band_steps_done stage_rc
 
 	echo
-	calc_prefix=`qe_prompt_calc_prefix`
+	calc_prefix=`qe_prompt_calc_prefix` || return $?
 
 	qe_ensure_band_inputs "$calc_prefix" || {
 		echo
@@ -118,8 +119,8 @@ function run_qe_band_calculation (){
 			return 1
 		}
 		qe_report_compute_resources
-		pw_threads=`qe_prompt_positive_int ' 请输入 pw.x 使用的 MPI 进程数 N1。'` || return 1
-		bands_threads=`qe_prompt_positive_int ' 请输入 bands.x 使用的 MPI 进程数 N2。'` || return 1
+		pw_threads=`qe_prompt_positive_int ' 请输入 pw.x 使用的 MPI 进程数 N1。'` || return $?
+		bands_threads=`qe_prompt_positive_int ' 请输入 bands.x 使用的 MPI 进程数 N2。'` || return $?
 		scf_command="mpirun -np ${pw_threads} pw.x -in ${scf_input} 2>&1 | tee scf.out"
 		pw_band_command="mpirun -np ${pw_threads} pw.x -in ${pw_band_input} 2>&1 | tee BAND/band.out"
 		bands_command="mpirun -np ${bands_threads} bands.x -in ${bandsx_input} 2>&1 | tee BAND/bands.out"

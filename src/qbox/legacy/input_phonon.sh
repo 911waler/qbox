@@ -7,34 +7,28 @@ function nebin (){
 #read the input files.
 if [ -z "$fname1" ]; then 
 	echo 
-	echo ' 请输入 xxx.relax1.in 文件，它将作为生成 neb.x 输入文件的模板。'
-	if ! read -r fname1; then return 1; fi
+	qe_read_field fname1 ' 请输入 xxx.relax1.in 文件，它将作为生成 neb.x 输入文件的模板。' || return $?
 	while [ -z "$fname1" ]; do
         echo
-        echo ' 请输入 xxx.relax1.in 文件，它将作为生成 neb.x 输入文件的模板。'
-        if ! read -r fname1; then return 1; fi
+        qe_read_field fname1 ' 请输入 xxx.relax1.in 文件，它将作为生成 neb.x 输入文件的模板。' || return $?
     done
 	qe_set_input_path "$fname1" || return 1
 fi
 
 if [ -z "$fname2" ]; then
 	echo 
-	echo ' 请输入 xxx.relax1.out 文件，其中包含初态优化结构。'
-	if ! read -r fname2; then return 1; fi
+	qe_read_field fname2 ' 请输入 xxx.relax1.out 文件，其中包含初态优化结构。' || return $?
 	while [ -z "$fname2" ]; do
         echo
-        echo ' 请输入 xxx.relax1.out 文件，其中包含初态优化结构。'
-        if ! read -r fname2; then return 1; fi
+        qe_read_field fname2 ' 请输入 xxx.relax1.out 文件，其中包含初态优化结构。' || return $?
     done
 fi
 if [ -z "$fname3" ]; then
 	echo 
-	echo ' 请输入 xxx.relax2.out 文件，其中包含末态优化结构。'
-	if ! read -r fname3; then return 1; fi
+	qe_read_field fname3 ' 请输入 xxx.relax2.out 文件，其中包含末态优化结构。' || return $?
 	while [ -z "$fname3" ]; do
         echo
-        echo ' 请输入 xxx.relax2.out 文件，其中包含末态优化结构。'
-        if ! read -r fname3; then return 1; fi
+        qe_read_field fname3 ' 请输入 xxx.relax2.out 文件，其中包含末态优化结构。' || return $?
     done
 fi
 
@@ -67,8 +61,7 @@ echo " 5) 返回"
 function qe_phonon_adsorbed_frequency (){
 echo ' 吸附分子 Gamma 点振动输入'
 echo 
-echo ' 请输入需要参与线性响应计算的原子编号，例如 3,5,10-15'
-read atmphon
+qe_read_field atmphon ' 请输入需要参与线性响应计算的原子编号，例如 3,5,10-15' || return $?
 
 local atmphon_expanded
 atmphon_expanded="$(qe_expand_index_spec "$atmphon")" || return 1
@@ -105,12 +98,10 @@ function qe_phonon_adsorbed_thermo (){
 echo ' 吸附分子 Shermo 输入'
 echo
 if [ -z "$fname2" ]; then
-	echo " 本功能需要读取 ph.x 输出文件，例如 xxx.ph.out"
-	read fname2
+	qe_read_field fname2 " 本功能需要读取 ph.x 输出文件，例如 xxx.ph.out" || return $?
 	while [ -z "$fname2" ]
 	do
-		echo "本功能需要读取 ph.x 输出文件，例如 xxx.ph.out"
-		read fname2
+		qe_read_field fname2 "本功能需要读取 ph.x 输出文件，例如 xxx.ph.out" || return $?
 	done
 fi
  

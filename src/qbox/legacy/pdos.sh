@@ -5,6 +5,10 @@ function qe_prompt_default (){
 	local prompt default_value value
 	prompt="$1"
 	default_value="$2"
+	if qe_use_terminal_menu; then
+		qbox_python -m qbox.terminal_menu --field "$prompt" "$default_value" text
+		return $?
+	fi
 	echo "$prompt" >&2
 	read value
 	if [ -z "$value" ]; then
@@ -72,9 +76,9 @@ function qe_write_pdos_input (){
 		echo " 警告：未能读取 Fermi level；PDOS 默认能量范围回退为 -20 到 20 eV。"
 	fi
 
-	emin=`qe_prompt_default " 请输入 PDOS 能量下限 Emin，直接回车使用 ${default_emin}。" "$default_emin"`
-	emax=`qe_prompt_default " 请输入 PDOS 能量上限 Emax，直接回车使用 ${default_emax}。" "$default_emax"`
-	deltae=`qe_prompt_default ' 请输入能量间隔 DeltaE，直接回车使用 0.01。' '0.01'`
+	emin=`qe_prompt_default " 请输入 PDOS 能量下限 Emin，直接回车使用 ${default_emin}。" "$default_emin"` || return $?
+	emax=`qe_prompt_default " 请输入 PDOS 能量上限 Emax，直接回车使用 ${default_emax}。" "$default_emax"` || return $?
+	deltae=`qe_prompt_default ' 请输入能量间隔 DeltaE，直接回车使用 0.01。' '0.01'` || return $?
 
 	mkdir -p "$(dirname "$pdos_input")"
 	{
@@ -85,7 +89,7 @@ function qe_write_pdos_input (){
 		if [ "$pdos_type" == "1" ]; then
 			:
 		else
-			degauss=`qe_prompt_default ' 请输入 smearing 展宽 degauss，单位 Ry，直接回车使用 0.01。' '0.01'`
+			degauss=`qe_prompt_default ' 请输入 smearing 展宽 degauss，单位 Ry，直接回车使用 0.01。' '0.01'` || return $?
 			echo "   ngauss          = 0"
 			echo "   degauss         = ${degauss}"
 		fi
@@ -318,7 +322,7 @@ function run_qe_pdos_calculation (){
 	local pdos_zero_reference plot_prefix
 
 	echo
-	calc_prefix=`qe_prompt_calc_prefix`
+	calc_prefix=`qe_prompt_calc_prefix` || return $?
 
 	if ! recalc_completed=`qe_ask_recalculate_completed "$calc_prefix"`; then
 		return 1
@@ -339,13 +343,13 @@ function run_qe_pdos_calculation (){
 		atom_count=`qe_estimate_atom_count "$calc_prefix"`
 
 		if [ -n "$atom_count" ]; then
-			pw_threads=`qe_prompt_positive_int_default " SCF pw.x MPI 进程数 N1 [原子数 ${atom_count}，回车 ${recommended_scf_threads}]：" "$recommended_scf_threads"` || return 1
-			nscf_threads=`qe_prompt_positive_int_default " NSCF pw.x MPI 进程数 N2 [原子数 ${atom_count}，回车 ${recommended_nscf_threads}]：" "$recommended_nscf_threads"` || return 1
-			projwfc_threads=`qe_prompt_positive_int_default " projwfc.x MPI 进程数 N3 [原子数 ${atom_count}，回车 ${recommended_projwfc_threads}]：" "$recommended_projwfc_threads"` || return 1
+			pw_threads=`qe_prompt_positive_int_default " SCF pw.x MPI 进程数 N1 [原子数 ${atom_count}，回车 ${recommended_scf_threads}]：" "$recommended_scf_threads"` || return $?
+			nscf_threads=`qe_prompt_positive_int_default " NSCF pw.x MPI 进程数 N2 [原子数 ${atom_count}，回车 ${recommended_nscf_threads}]：" "$recommended_nscf_threads"` || return $?
+			projwfc_threads=`qe_prompt_positive_int_default " projwfc.x MPI 进程数 N3 [原子数 ${atom_count}，回车 ${recommended_projwfc_threads}]：" "$recommended_projwfc_threads"` || return $?
 		else
-			pw_threads=`qe_prompt_positive_int_default " SCF pw.x MPI 进程数 N1 [回车 ${recommended_scf_threads}]：" "$recommended_scf_threads"` || return 1
-			nscf_threads=`qe_prompt_positive_int_default " NSCF pw.x MPI 进程数 N2 [回车 ${recommended_nscf_threads}]：" "$recommended_nscf_threads"` || return 1
-			projwfc_threads=`qe_prompt_positive_int_default " projwfc.x MPI 进程数 N3 [回车 ${recommended_projwfc_threads}]：" "$recommended_projwfc_threads"` || return 1
+			pw_threads=`qe_prompt_positive_int_default " SCF pw.x MPI 进程数 N1 [回车 ${recommended_scf_threads}]：" "$recommended_scf_threads"` || return $?
+			nscf_threads=`qe_prompt_positive_int_default " NSCF pw.x MPI 进程数 N2 [回车 ${recommended_nscf_threads}]：" "$recommended_nscf_threads"` || return $?
+			projwfc_threads=`qe_prompt_positive_int_default " projwfc.x MPI 进程数 N3 [回车 ${recommended_projwfc_threads}]：" "$recommended_projwfc_threads"` || return $?
 		fi
 	fi
 	pdos_zero_reference=`qe_prompt_energy_reference "态密度图"` || return $?
@@ -584,7 +588,7 @@ function redraw_qe_pdos_plot (){
 		echo ' 若选择 Fermi/CBM/VBM 归零，绘图脚本可能无法读取能量参考。'
 	fi
 
-	calc_prefix=`qe_prompt_calc_prefix`
+	calc_prefix=`qe_prompt_calc_prefix` || return $?
 	pdos_zero_reference=`qe_prompt_energy_reference "态密度图"` || return $?
 	plot_prefix="${calc_prefix}_${pdos_zero_reference}"
 	plot_command="cd ${pdos_dir} && qe_builtin_plot_pdos --output-prefix ${plot_prefix} --zero-reference ${pdos_zero_reference} --fermi-from ${fermi_from_args}"
@@ -628,29 +632,26 @@ function analyze_qe_dopant_pdos (){
 	if [ -n "$fname1" ] && [ -f "$fname1" ] && { [ -n "${QBOX_TASK_ID:-}" ] || [ "$fname1" != "29" ]; }; then
 		structure_file="$fname1"
 	else
-		calc_prefix=`qe_prompt_calc_prefix`
+		calc_prefix=`qe_prompt_calc_prefix` || return $?
 		structure_file=`qe_find_structure_for_prefix "$calc_prefix"`
 	fi
 
 	if [ -z "$structure_file" ] || [ ! -f "$structure_file" ]; then
-		echo ' 请输入 QE 结构输入文件路径，例如 xxx.scf.in。'
-		read structure_file
+		qe_read_field structure_file ' 请输入 QE 结构输入文件路径，例如 xxx.scf.in。' || return $?
 	fi
 	while [ -z "$structure_file" ] || [ ! -f "$structure_file" ]; do
-		echo " 错误：未找到结构文件 '$structure_file'。请重新输入。"
-		read structure_file
+		qe_read_field structure_file " 错误：未找到结构文件 '$structure_file'。请重新输入。" || return $?
 	done
 	qe_auto_convert_vasp_to_cif "$structure_file" || return 1
 	structure_file="$QE_AUTO_CONVERTED_CIF"
 
 	if [ -d "PDOS/ATOM_PDOS" ]; then
-		pdos_dir=`qe_prompt_default ' 请输入原始 pdos_atm 文件目录，直接回车使用 PDOS/ATOM_PDOS。' 'PDOS/ATOM_PDOS'`
+		pdos_dir=`qe_prompt_default ' 请输入原始 pdos_atm 文件目录，直接回车使用 PDOS/ATOM_PDOS。' 'PDOS/ATOM_PDOS'` || return $?
 	else
-		pdos_dir=`qe_prompt_default ' 请输入原始 pdos_atm 文件目录，直接回车使用当前目录。' '.'`
+		pdos_dir=`qe_prompt_default ' 请输入原始 pdos_atm 文件目录，直接回车使用当前目录。' '.'` || return $?
 	fi
 	while [ -z "$pdos_dir" ] || [ ! -d "$pdos_dir" ]; do
-		echo " 错误：未找到 PDOS 目录 '$pdos_dir'。请重新输入。"
-		read pdos_dir
+		qe_read_field pdos_dir " 错误：未找到 PDOS 目录 '$pdos_dir'。请重新输入。" || return $?
 	done
 	if ! compgen -G "${pdos_dir}/*.pdos_atm#*" >/dev/null; then
 		echo " 错误：${pdos_dir} 中未找到原始 *.pdos_atm#* 文件。"
@@ -658,11 +659,10 @@ function analyze_qe_dopant_pdos (){
 		return 1
 	fi
 
-	dopant=`qe_prompt_default ' 请输入掺杂元素符号，直接回车使用 Al。' 'Al'`
-	nearest=`qe_prompt_default ' 请输入最近邻原子数 nearest，直接回车使用 4。' '4'`
-	echo ' 如需按距离截断选择近邻，请输入 cutoff(Angstrom)；直接回车则使用 nearest。'
-	read cutoff
-	output_dir=`qe_prompt_default ' 请输入输出目录，直接回车使用 dopant_pdos_analysis。' 'dopant_pdos_analysis'`
+	dopant=`qe_prompt_default ' 请输入掺杂元素符号，直接回车使用 Al。' 'Al'` || return $?
+	nearest=`qe_prompt_default ' 请输入最近邻原子数 nearest，直接回车使用 4。' '4'` || return $?
+	qe_read_field cutoff ' 如需按距离截断选择近邻，请输入 cutoff(Angstrom)；直接回车则使用 nearest。' || return $?
+	output_dir=`qe_prompt_default ' 请输入输出目录，直接回车使用 dopant_pdos_analysis。' 'dopant_pdos_analysis'` || return $?
 
 	echo
 	if [ -n "$cutoff" ]; then

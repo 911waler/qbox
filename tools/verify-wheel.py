@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Install a local wheel in a temporary target and exercise it away from source.
 
-Usage: python tools/verify-wheel.py dist/qbox-0.1.4-py3-none-any.whl
+Usage: python tools/verify-wheel.py dist/qbox-0.1.5-py3-none-any.whl
 Requires pip plus the analysis dependencies in this Python; never runs QE/MPI.
 """
 

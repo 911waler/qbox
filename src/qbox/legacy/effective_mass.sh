@@ -79,11 +79,11 @@ function calc_qe_unfold_effective_mass (){
 	fi
 	qe_prepare_unfold_em_inputs "$band_dir" || return 1
 
-	npts=`qe_prompt_default ' 请输入拟合点数 npts，直接回车使用 6。' '6'`
-	emin_tol=`qe_prompt_default ' 请输入 CBM 能谷识别能量容差 emin_tol(eV)，直接回车使用 1e-5。' '1e-5'`
-	tol=`qe_prompt_default ' 请输入分段/标签匹配容差 tol，直接回车使用 1e-3。' '1e-3'`
-	valley_Ewin=`qe_prompt_default ' 请输入取点能量窗 valley_Ewin(eV)，直接回车使用 0.20。' '0.20'`
-	jump_tol=`qe_prompt_default ' 请输入相邻点能量跳跃阈值 jump_tol(eV)，直接回车使用 0.50。' '0.50'`
+	npts=`qe_prompt_default ' 请输入拟合点数 npts，直接回车使用 6。' '6'` || return $?
+	emin_tol=`qe_prompt_default ' 请输入 CBM 能谷识别能量容差 emin_tol(eV)，直接回车使用 1e-5。' '1e-5'` || return $?
+	tol=`qe_prompt_default ' 请输入分段/标签匹配容差 tol，直接回车使用 1e-3。' '1e-3'` || return $?
+	valley_Ewin=`qe_prompt_default ' 请输入取点能量窗 valley_Ewin(eV)，直接回车使用 0.20。' '0.20'` || return $?
+	jump_tol=`qe_prompt_default ' 请输入相邻点能量跳跃阈值 jump_tol(eV)，直接回车使用 0.50。' '0.50'` || return $?
 
 	command_desc="qbox 内置 calc_em_from_CBM-vasp.py -b ${band_dir}/CBM_Ainv.dat -l ${band_dir}/KLABELS_QE_Ainv -o ${band_dir}/EM.dat --png ${band_dir}/band-em.png --png_detail ${band_dir}/band-em-detail.png --npts ${npts} --emin_tol ${emin_tol} --tol ${tol} --valley_Ewin ${valley_Ewin} --jump_tol ${jump_tol}"
 	echo
@@ -200,47 +200,41 @@ function calc_qe_effective_mass (){
 
 	band_input=`qe_find_band_input_for_dir "$band_dir"`
 	if [ -z "$band_input" ]; then
-		echo ' 请输入 pw.x bands 输入文件路径，用于读取 K_POINTS crystal_b 标签。'
-		read band_input
+		qe_read_field band_input ' 请输入 pw.x bands 输入文件路径，用于读取 K_POINTS crystal_b 标签。' || return $?
 	fi
 	while [ -z "$band_input" ] || [ ! -f "$band_input" ]; do
-		echo " 错误：未找到 bands 输入文件 '$band_input'。请重新输入。"
-		read band_input
+		qe_read_field band_input " 错误：未找到 bands 输入文件 '$band_input'。请重新输入。" || return $?
 	done
 
 	bands_output=`qe_find_output_file_for_dir "$band_dir" "bands.out"`
 	if [ -z "$bands_output" ]; then
-		echo ' 请输入 bands.x 输出文件路径，用于读取高对称点横坐标。'
-		read bands_output
+		qe_read_field bands_output ' 请输入 bands.x 输出文件路径，用于读取高对称点横坐标。' || return $?
 	fi
 	while [ -z "$bands_output" ] || [ ! -f "$bands_output" ]; do
-		echo " 错误：未找到 bands.x 输出文件 '$bands_output'。请重新输入。"
-		read bands_output
+		qe_read_field bands_output " 错误：未找到 bands.x 输出文件 '$bands_output'。请重新输入。" || return $?
 	done
 
 	qe_output=`qe_find_output_file_for_dir "$band_dir" "band.out"`
 	scf_output=`qe_find_output_file_for_dir "$band_dir" "scf.out"`
 	[ -z "$scf_output" ] && [ -f "scf.out" ] && scf_output="scf.out"
 	if [ -z "$qe_output" ]; then
-		echo ' 请输入 pw.x bands 输出文件路径，用于读取 alat。直接回车尝试使用 scf.out。'
-		read qe_output
+		qe_read_field qe_output ' 请输入 pw.x bands 输出文件路径，用于读取 alat。直接回车尝试使用 scf.out。' || return $?
 	fi
 	if [ -z "$qe_output" ]; then
 		qe_output="$scf_output"
 	fi
 	while [ -z "$qe_output" ] || [ ! -f "$qe_output" ]; do
-		echo " 错误：未找到 QE 输出文件 '$qe_output'。请重新输入。"
-		read qe_output
+		qe_read_field qe_output " 错误：未找到 QE 输出文件 '$qe_output'。请重新输入。" || return $?
 	done
 	if [ -z "$scf_output" ]; then
 		scf_output="$qe_output"
 	fi
 
-	npts=`qe_prompt_default ' 请输入拟合点数 npts，直接回车使用 6。' '6'`
-	emin_tol=`qe_prompt_default ' 请输入 CBM 能谷识别能量容差 emin_tol(eV)，直接回车使用 1e-5。' '1e-5'`
-	tol=`qe_prompt_default ' 请输入分段/标签匹配容差 tol，直接回车使用 1e-3。' '1e-3'`
-	valley_Ewin=`qe_prompt_default ' 请输入取点能量窗 valley_Ewin(eV)，直接回车使用 0.20。' '0.20'`
-	jump_tol=`qe_prompt_default ' 请输入相邻点能量跳跃阈值 jump_tol(eV)，直接回车使用 0.50。' '0.50'`
+	npts=`qe_prompt_default ' 请输入拟合点数 npts，直接回车使用 6。' '6'` || return $?
+	emin_tol=`qe_prompt_default ' 请输入 CBM 能谷识别能量容差 emin_tol(eV)，直接回车使用 1e-5。' '1e-5'` || return $?
+	tol=`qe_prompt_default ' 请输入分段/标签匹配容差 tol，直接回车使用 1e-3。' '1e-3'` || return $?
+	valley_Ewin=`qe_prompt_default ' 请输入取点能量窗 valley_Ewin(eV)，直接回车使用 0.20。' '0.20'` || return $?
+	jump_tol=`qe_prompt_default ' 请输入相邻点能量跳跃阈值 jump_tol(eV)，直接回车使用 0.50。' '0.50'` || return $?
 
 	qe_fit_effective_mass_for_dir "$band_dir" "$band_input" "$bands_output" "$qe_output" "$scf_output" \
 		"$npts" "$emin_tol" "$tol" "$valley_Ewin" "$jump_tol"
@@ -289,12 +283,10 @@ function qe_prepare_em_source_inputs (){
 	structure_file=`qe_find_structure_for_prefix "$calc_prefix"`
 	if [ -z "$structure_file" ]; then
 		echo
-		echo " 请输入结构文件路径："
-		read structure_file
+		qe_read_field structure_file " 请输入结构文件路径：" || return $?
 	fi
 	while [ -z "$structure_file" ] || [ ! -f "$structure_file" ]; do
-		echo " 错误：未找到结构文件 '$structure_file'。请重新输入。"
-		read structure_file
+		qe_read_field structure_file " 错误：未找到结构文件 '$structure_file'。请重新输入。" || return $?
 	done
 	structure_abs=`readlink -f "$structure_file" 2>/dev/null`
 	if [ -z "$structure_abs" ]; then
@@ -463,8 +455,8 @@ function run_qe_effective_mass_calculation (){
 		return 1
 	}
 	qe_report_compute_resources
-	pw_threads=`qe_prompt_positive_int ' 请输入 pw.x 使用的 MPI 进程数 N1。'` || return 1
-	bands_threads=`qe_prompt_positive_int ' 请输入 bands.x 使用的 MPI 进程数 N2。'` || return 1
+	pw_threads=`qe_prompt_positive_int ' 请输入 pw.x 使用的 MPI 进程数 N1。'` || return $?
+	bands_threads=`qe_prompt_positive_int ' 请输入 bands.x 使用的 MPI 进程数 N2。'` || return $?
 
 	scf_cmd="cd ${em_dir} && mpirun -np ${pw_threads} pw.x -in ${calc_prefix}.scf.in 2>&1 | tee scf.out"
 	band_cmd="cd ${em_dir} && mpirun -np ${pw_threads} pw.x -in ${calc_prefix}.bands.in 2>&1 | tee band.out"
