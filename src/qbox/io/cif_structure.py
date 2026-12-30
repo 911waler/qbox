@@ -5,7 +5,7 @@ No scientific dependency is imported for P1/basic parsing or module import.
 Nontrivial symmetry uses pymatgen's mature operations/space-group tables; an
 unavailable dependency is an explicit unsupported-input error, never P1 fallback.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from contextlib import contextmanager
 import math
 from pathlib import Path
@@ -16,6 +16,10 @@ import tempfile
 from itertools import product
 
 QE_BACKEND_POSITION_TOLERANCE_ANGSTROM = 2e-6
+# Symmetry operations amplify the last decimal of rounded special positions
+# (e.g. 0.33333333, 0.66666667). Apply this fractional tolerance only within
+# one source site's orbit, never to merge independent measured input sites.
+CIF_ORBIT_POSITION_TOLERANCE = 1e-7
 
 ELEMENTS = ('H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn '
             'Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce '
@@ -274,7 +278,8 @@ def load_ordered_cif(path, *, require_symmetry=False):
 
     ``source_indices[j]`` is the zero-based source atom-loop row for output j;
     ``source_to_output[i]`` gives all output indices associated with source i.
-    Repeated symmetry images/special positions are emitted once. Coordinates
+    Repeated symmetry images/special positions are emitted once, allowing
+    1e-7 fractional rounding error within each source site's orbit. Coordinates
     from the source identity image are retained exactly, never idealized.
     """
     data, loops, block, count = _first_block(path)
@@ -324,7 +329,9 @@ def load_ordered_cif(path, *, require_symmetry=False):
         images = [position] + [[float(v)%1 for v in operation(position)] for operation in operations]
         for image in images:
             found = next((j for j,other in enumerate(output)
-                          if all(abs((x-y)-round(x-y))<1e-8 for x,y in zip(image,other))), None)
+                          if all(abs((x-y)-round(x-y)) <
+                                 (CIF_ORBIT_POSITION_TOLERANCE if sources[j]==source else 1e-8)
+                                 for x,y in zip(image,other))), None)
             if found is not None:
                 if outelements[found]!=elements[source] or outlabels[found]!=labels[source]:
                     raise ValueError('CIF coincident sites have mixed elements or species labels')
@@ -345,7 +352,8 @@ def check_qe_structure(cif_path, qe_path):
 
     No atom list or coordinate is replaced/reordered. A periodic atom bijection
     permits backend ordering and equivalent Cartesian conventions, but expanded
-    count, metric, explicit species labels and positions must all survive.
+    count, metric, explicit species labels and positions must all survive,
+    except that CIF oxidation annotations may be omitted by the QE backend.
     External Multiwfn positions are rounded to six decimal Å components. Their
     rounding bound is sqrt(3)*0.5e-6 Å; a 2e-6 Å periodic Cartesian tolerance
     also accommodates cell-output rounding without relaxing converter checks.
@@ -354,7 +362,15 @@ def check_qe_structure(cif_path, qe_path):
     from qbox.io.kpath import load_qe_snapshot
     source = load_ordered_cif(cif_path)
     cell,positions,labels = load_qe_snapshot(qe_path)
-    check_conversion(cell,labels,positions,source,
+    # Multiwfn exports bare elements for CIF oxidation annotations (Si4+, C4-).
+    # Permit only that omission, not arbitrary species-label loss (Fe1, Fe_up)
+    # or changes of element. Keep the returned source and the generic
+    # converter's label-preserving contract untouched.
+    comparison_labels = [
+        element if re.fullmatch(re.escape(element)+r'(?:[0-9]+(?:\.[0-9]+)?)?[+\-]', label)
+        else label for label,element in zip(source.labels,source.elements)
+    ]
+    check_conversion(cell,labels,positions,replace(source,labels=comparison_labels),
                      cartesian_tolerance=QE_BACKEND_POSITION_TOLERANCE_ANGSTROM)
     return source
 

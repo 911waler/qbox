@@ -156,6 +156,38 @@ class KpathBasisRegressions(unittest.TestCase):
 
 class StrictReaderTests(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec('pymatgen'),'optional pymatgen is absent')
+    def test_rounded_sic_special_positions_are_not_extra_atoms(self):
+        from qbox.io.cif_structure import load_ordered_cif
+        structure = load_ordered_cif(FIXTURES/'sic_4h_rounded.cif')
+        self.assertEqual(structure.elements, ['Si']*4 + ['C']*4)
+        self.assertEqual(structure.source_to_output, [[0,1],[2,3],[4,5],[6,7]])
+        self.assertEqual(structure.positions[2], [.33333333,.66666667,.43784198])
+        self.assertEqual(structure.labels, ['Si4+']*4 + ['C4-']*4)
+
+    def test_nearby_independent_p1_sites_are_not_merged(self):
+        from qbox.io.cif_structure import load_ordered_cif
+        text = '''data_close
+_cell_length_a 5
+_cell_length_b 5
+_cell_length_c 5
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 90
+_space_group_IT_number 1
+loop_
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+Si 0.1 0.2 0.3
+Si 0.10000005 0.2 0.3
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'close.cif'
+            path.write_text(text)
+            self.assertEqual(len(load_ordered_cif(path).positions), 2)
+
+    @unittest.skipUnless(importlib.util.find_spec('pymatgen'),'optional pymatgen is absent')
     def test_special_position_source_associations_and_species_labels(self):
         from qbox.io.cif_structure import load_ordered_cif
         text = (FIXTURES/'symmetry_pminus1.cif').read_text().replace(
@@ -247,6 +279,44 @@ class StrictReaderTests(unittest.TestCase):
 
 
 class SourceSnapshotIntegrityTests(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec('pymatgen'),'optional pymatgen is absent')
+    def test_original_sic_matches_real_multiwfn_snapshot(self):
+        from qbox.io.cif_structure import check_qe_structure
+        source = check_qe_structure(FIXTURES/'sic_4h_rounded.cif',
+                                    FIXTURES/'sic_4h_multiwfn.in')
+        self.assertEqual(len(source.positions), 8)
+        self.assertEqual(source.labels, ['Si4+']*4 + ['C4-']*4)
+
+    @unittest.skipUnless(importlib.util.find_spec('pymatgen'),'optional pymatgen is absent')
+    def test_oxidation_annotations_can_be_omitted_only_by_qe_backend(self):
+        from qbox.io.cif_structure import load_ordered_cif, check_conversion
+        from qbox.io.kpath import load_qe_snapshot
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root/'ionic.cif'
+            for label in ('Si4+', 'Si+', 'Si4-'):
+                with self.subTest(label=label):
+                    source.write_text((FIXTURES/'symmetry_pminus1.cif').read_text().replace('Si1 Si', 'Si1 '+label))
+                    snapshot = self.snapshot(root)
+                    result = self.check(source, snapshot)
+                    self.assertEqual(result.labels, [label, label])
+                    cell, positions, labels = load_qe_snapshot(snapshot)
+                    with self.assertRaisesRegex(ValueError, 'species'):
+                        check_conversion(cell, labels, positions, load_ordered_cif(source))
+                    with self.assertRaisesRegex(ValueError, 'species'):
+                        self.check(source, self.snapshot(root, labels=('Al','Al')))
+
+    @unittest.skipUnless(importlib.util.find_spec('pymatgen'),'optional pymatgen is absent')
+    def test_numbered_and_custom_species_cannot_be_erased(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root/'custom.cif'
+            for label in ('Si1', 'Si_up', 'Si4+_up'):
+                with self.subTest(label=label):
+                    source.write_text((FIXTURES/'symmetry_pminus1.cif').read_text().replace('Si1 Si', 'Si1 '+label))
+                    with self.assertRaisesRegex(ValueError, 'species'):
+                        self.check(source, self.snapshot(root))
+
     @unittest.skipUnless(importlib.util.find_spec('pymatgen'),'optional pymatgen is absent')
     def test_six_decimal_angstrom_backend_rounding_is_not_a_geometry_change(self):
         from qbox.io.cif_structure import check_qe_structure,check_conversion,load_ordered_cif

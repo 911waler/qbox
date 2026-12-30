@@ -73,7 +73,7 @@ Warning: card &RISM ignored
 
 
      PseudoPot. # 1 for Si read from file:
-     /srv/nwu911/pseudopotentials/current/QE/NCPP-PD04-PBE/Si.PD04.PBE.UPF
+     ./pseudo/NCPP-PD04-PBE/Si.PD04.PBE.UPF
      MD5 check sum: d8a216f26f09f31b34c8fe8069a35fbd
      Pseudo is Norm-conserving + core correction, Zval =  4.0
      Generated using ONCVPSP code by D. R. Hamann
@@ -86,7 +86,7 @@ Warning: card &RISM ignored
                 l(6) =   2
 
      PseudoPot. # 2 for C  read from file:
-     /srv/nwu911/pseudopotentials/current/QE/NCPP-PD04-PBE/C.PD04.PBE.UPF
+     ./pseudo/NCPP-PD04-PBE/C.PD04.PBE.UPF
      MD5 check sum: a25830c184275be6d775825a8eb9e149
      Pseudo is Norm-conserving + core correction, Zval =  4.0
      Generated using ONCVPSP code by D. R. Hamann
@@ -97,7 +97,7 @@ Warning: card &RISM ignored
                 l(4) =   1
 
      PseudoPot. # 3 for Al read from file:
-     /srv/nwu911/pseudopotentials/current/QE/NCPP-PD04-PBE/Al.PD04.PBE.UPF
+     ./pseudo/NCPP-PD04-PBE/Al.PD04.PBE.UPF
      MD5 check sum: c8ad8748fc739c01dd8b18fdc543ab55
      Pseudo is Norm-conserving + core correction, Zval =  3.0
      Generated using ONCVPSP code by D. R. Hamann

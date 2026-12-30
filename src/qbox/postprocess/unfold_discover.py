@@ -10,13 +10,6 @@ def main(argv=None):
     import sys
     import warnings
 
-    import numpy as np
-    from pymatgen.analysis.structure_matcher import ElementComparator, StructureMatcher
-    from pymatgen.core import Structure
-    from scipy.optimize import linear_sum_assignment
-
-    warnings.filterwarnings("ignore", message=r"Issues encountered while parsing CIF:.*")
-
     scan_dir = pathlib.Path(_argv[1]).resolve()
     report_path = pathlib.Path(_argv[2])
     if not report_path.is_absolute():
@@ -77,6 +70,17 @@ def main(argv=None):
         path for path in scan_dir.iterdir()
         if path.is_file() and path.suffix.lower() == ".cif"
     )
+    # An empty directory needs no structure parser or geometry dependencies.
+    if not paths:
+        finish("ambiguous", "当前目录至少需要两个可解析且有序的结构")
+
+    import numpy as np
+    from pymatgen.analysis.structure_matcher import ElementComparator, StructureMatcher
+    from pymatgen.core import Structure
+    from scipy.optimize import linear_sum_assignment
+
+    warnings.filterwarnings("ignore", message=r"Issues encountered while parsing CIF:.*")
+
     items = []
     for path in paths:
         try:

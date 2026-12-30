@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Install a local wheel in a temporary target and exercise it away from source.
 
-Usage: python tools/verify-wheel.py dist/qbox-0.1.2-py3-none-any.whl
+Usage: python tools/verify-wheel.py dist/qbox-0.1.3-py3-none-any.whl
 Requires pip plus the analysis dependencies in this Python; never runs QE/MPI.
 """
 
@@ -53,7 +53,10 @@ def verify(wheel):
                          "qbox/postprocess/phonon_plot.py",
                          "qbox/postprocess/phonon_plot_data.py",
                          "qbox/legacy/input_phonon.sh",
-                         "qbox/legacy/phonon_workflows.sh"):
+                         "qbox/legacy/phonon_workflows.sh", "qbox/legacy/fatband.sh",
+                         "qbox/io/fatband.py", "qbox/io/fatband_soc.py",
+                         "qbox/postprocess/fatband.py",
+                         "qbox/postprocess/fatband_plot.py"):
             assert resource in names, f"Missing wheel resource: {resource}"
         licenses = [name for name in names if name.endswith("/LICENSE")]
         assert licenses and b"MIT License" in archive.read(licenses[0])
@@ -85,6 +88,9 @@ def verify(wheel):
         installed_cli = str(target / "bin/qbox")
         assert "--task" in run(installed_cli, "--help")
         assert "cif-to-vasp" in run(installed_cli, "--list")
+        assert "fatband" in run(installed_cli, "--list")
+        fatband_help = run(installed_cli, "--task", "fatband", "--help")
+        assert "--pdos" in fatband_help and "--soc {off,on,both}" in fatband_help
         assert any(line.split()[1:2] == ["phonons"]
                    for line in run(installed_cli, "--list").splitlines())
         assert run(installed_cli, "--version").strip() == f"qbox {version}"

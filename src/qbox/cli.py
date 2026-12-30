@@ -106,6 +106,9 @@ Usage:
   {name} --task ID_OR_NAME [INPUT ...]
   {name} --list
   {name} kmesh NX NY NZ --format qe|wannier
+  {name} --task fatband [SCF_INPUT_OR_CIF] [--np N] [--soc off|on|both] [--pdos]
+                     [--soc-pseudo-dir DIR] [--bands FILE] [--project GROUPS]
+  {name} --task fatband --plot-only RUN_DIRECTORY [--project GROUPS]
   {name} --task wannier-input [CIF_OR_SCF_INPUT_OR_WIN]
   {name} --task wannier-input --config JSON --conflict cancel|backup
   {name} --help
@@ -121,6 +124,7 @@ Configuration:
   QBOX_PYTHON             Python executable for plots and analysis
   QBOX_MULTIWFN_HOME      Directory containing Multiwfn
   QBOX_PSEUDO_ROOT        Root directory of pseudopotential libraries
+  QBOX_SOC_PSEUDO_DIR     Optional fully relativistic UPF directory for task 41
   QBOX_QE_ENV_SCRIPT      Optional QE environment script
   QBOX_ONEAPI_ENV_SCRIPT  Optional compiler/MPI environment script
 
@@ -175,6 +179,20 @@ def main(argv=None):
             return wannier_main(args[2:])
         env["QBOX_TASK_ID"] = str(task.id)
         args = args[2:]
+        if task.slug == "fatband":
+            from .io.fatband import parse_options
+            options = parse_options(args)
+            if options.plot_only:
+                from .postprocess.fatband import render_run
+                return render_run(options.plot_only, options.project)
+            env["QBOX_FATBAND_NP"] = str(options.np or "")
+            env["QBOX_FATBAND_PDOS"] = "1" if options.pdos else "0"
+            env["QBOX_FATBAND_SOC"] = options.soc or ""
+            if options.soc_pseudo_dir:
+                env["QBOX_SOC_PSEUDO_DIR"] = options.soc_pseudo_dir
+            env["QBOX_FATBAND_PROJECT"] = options.project
+            env["QBOX_FATBAND_BANDS"] = options.bands or ""
+            args = [options.source] if options.source else []
 
     if not offline_root:
         package_parent = str(package_dir.parent)

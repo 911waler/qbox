@@ -1,9 +1,7 @@
 # Audit workflow fixtures
 
-These are unchanged copies from the 2026-11-12 same-CIF qbox audit on 7B12:
-`validation-records/20261112-qbox-full-audit/workflows/fixtures/`.
-The original archive is outside the repair worktree and remains read-only.
-`SHA256SUMS` records the exact archived file bytes.
+These regression fixtures come from a same-structure QE 7.5 run. The original machine-specific pseudopotential paths have been replaced with relative paths.
+`SHA256SUMS` records the published fixture bytes.
 
 - `em-native`: QE 7.5 SCF/bands/bands.x output for the 32-atom same-CIF audit,
   127 electrons, 68 bands and 9 sampled k points. The expected non-spin

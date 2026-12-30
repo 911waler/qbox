@@ -4,7 +4,7 @@
    outdir           = './tmp'
    prefix           = 'same-cif-audit'
    disk_io          = 'low'
-   pseudo_dir       = '/srv/nwu911/pseudopotentials/current/QE/NCPP-PD04-PBE'
+   pseudo_dir       = './pseudo/NCPP-PD04-PBE'
 /
 &SYSTEM
    nbnd             = 68

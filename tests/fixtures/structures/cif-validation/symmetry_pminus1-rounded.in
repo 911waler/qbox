@@ -2,7 +2,7 @@
    calculation     = 'scf'
    restart_mode    = 'from_scratch'
    outdir          = './tmp'
-   pseudo_dir      = '/srv/nwu911/pseudopotentials/current/QE/SSSP'
+   pseudo_dir      = './pseudo/SSSP'
    prefix          = 'symmetry_pminus1'
    verbosity       = 'low'
  /
