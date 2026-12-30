@@ -5,6 +5,8 @@ function pwin (){
     local -a qe_rows=()
 	local pwin_gen_status pwin_context_status pwin_submenu_status
 	local -a magarr=()
+	local pwin_soc_dir pwin_soc_cutoff
+	local -A pwin_soc_files=()
 
 #check the input file
 if [ -z "$fname1" ]; then
@@ -73,6 +75,8 @@ esac
 pwin_diago_thr_init="${PWIN_DEFAULT_DIAGO_THR_INIT:-1.D-8}"
 pseudolib="${PWIN_DEFAULT_PSEUDOLIB:-SSSP}"
 case "$pseudolib" in
+	SOC)
+		qe_fatband_cif_pseudos || { qe_release_structure_context_with_status 1; return 1; } ;;
 	SSSP|PD04|SG15) ;;
 	*) pseudolib='SSSP' ;;
 esac

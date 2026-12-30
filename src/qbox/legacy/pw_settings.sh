@@ -5,6 +5,8 @@ function pseudo_dir_by_lib (){
 	local lib="$1"
 	if [ "$lib" == "SSSP" ]; then
 		echo "$sssppath"
+	elif [ "$lib" == "SOC" ]; then
+		echo "$pwin_soc_dir"
 	elif [ "$lib" == "PD04" ]; then
 		echo "$PD04PBEpath"
 	elif [ "$lib" == "SG15" ]; then
@@ -17,6 +19,8 @@ function pseudo_file_by_lib (){
 	local idx="$2"
 	if [ "$lib" == "SSSP" ]; then
 		echo "${SSSPlib[$idx]-}"
+	elif [ "$lib" == "SOC" ]; then
+		echo "${pwin_soc_files[${atm[$idx]}]-}"
 	elif [ "$lib" == "PD04" ]; then
 		echo "${PD04lib[$idx]-}"
 	elif [ "$lib" == "SG15" ]; then
@@ -258,6 +262,10 @@ function qe_set_pw_nbnd_in_file (){
 function default_cutoffs_from_pseudos (){
 	local fallback_wfc="$1"
 	local fallback_rho="$2"
+	if [ "$pseudolib" == SOC ] && [ "${pwin_soc_cutoff:-0}" != 0 ]; then
+		awk -v w="$pwin_soc_cutoff" 'BEGIN{print w, 4*w}'
+		return
+	fi
 	local ppdir ppfile cutoffs ewfc erho max_wfc max_rho atmindex
 	ppdir=`pseudo_dir_by_lib "$pseudolib"`
 	max_wfc=0

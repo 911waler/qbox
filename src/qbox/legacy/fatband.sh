@@ -7,6 +7,7 @@ function qe_fatband_output_success (){
 function run_qe_fatband_calculation (){
     local source_file="${fname1:-}" calc_prefix directory structure scf_input
     local pdos="${QBOX_FATBAND_PDOS:-0}" soc="${QBOX_FATBAND_SOC:-}" interactive=0 choice
+    local soc_dir="${QBOX_SOC_PSEUDO_DIR:-}"
     local processes="${QBOX_FATBAND_NP:-}"
     local bands_input="${QBOX_FATBAND_BANDS:-}" candidate
 
@@ -70,12 +71,21 @@ function run_qe_fatband_calculation (){
     scf_input="$source_file"
     if [[ "${source_file,,}" == *.cif ]]; then
         structure="$(readlink -f -- "$source_file")" || return 1
-        (cd "$directory" && QE_GENERATE_PWIN_COMPACT=1 \
-            qe_generate_pwin_for_task "$calc_prefix" energy "$calc_prefix.scf.in" "$structure") || return 1
+        (
+            if [ "$soc" = on ] || [ "$soc" = both ]; then
+                PWIN_DEFAULT_PSEUDOLIB=SOC
+                PWIN_SOC_PROJECT="$PWD"
+                PWIN_SOC_INTERACTIVE="$interactive"
+            fi
+            cd "$directory" || exit 1
+            QE_GENERATE_PWIN_COMPACT=1 qe_generate_pwin_for_task "$calc_prefix" energy "$calc_prefix.scf.in" "$structure"
+        ) || return 1
+        # The generated SCF already names the selected files, including any interactive correction.
+        soc_dir=""
         scf_input="$directory/$calc_prefix.scf.in"
     fi
     qbox_python -m qbox.io.fatband prepare "$directory" "$scf_input" "$bands_input" "$pdos" \
-        "${soc:-input}" "${QBOX_SOC_PSEUDO_DIR:-}" "$interactive" || return 1
+        "${soc:-input}" "$soc_dir" "$interactive" || return 1
     if [ "$soc" = both ]; then
         echo ' 第一组：不开启 SOC'
         qe_fatband_branch "$directory/noSOC" "$processes" || return $?
@@ -110,5 +120,22 @@ function qe_fatband_branch (){
         elif [ "$stage" = mesh_proj ]; then
             qbox_python -m qbox.io.fatband save-mesh "$directory" || return 1
         fi
+    done
+}
+
+
+# Resolve relative overrides from the project, before the CIF workflow changed directories.
+function qe_fatband_cif_pseudos (){
+    local result row symbol name
+    local -a rows
+    result="$(cd "$PWIN_SOC_PROJECT" && qbox_python -m qbox.io.fatband cif-pseudos \
+        "${QBOX_SOC_PSEUDO_DIR:-}" "$PWIN_SOC_INTERACTIVE" "${atmtype[@]:1:ntyp}")" || return 1
+    mapfile -t rows <<< "$result"
+    [ "${#rows[@]}" -eq "$((ntyp + 2))" ] || return 1
+    pwin_soc_dir="${rows[0]}"
+    pwin_soc_cutoff="${rows[1]}"
+    for row in "${rows[@]:2}"; do
+        read -r symbol name <<< "$row"
+        pwin_soc_files[$symbol]="$name"
     done
 }

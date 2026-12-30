@@ -1,12 +1,13 @@
 """Prepare independent pw.x and projwfc.x inputs for a projected band path."""
 import argparse
+from contextlib import redirect_stdout
 import math
 from pathlib import Path
 import re
 import sys
 
 from ..terminal_menu import read_text
-from .fatband_soc import PseudoError, band_count, soc_pseudos, spin_variant
+from .fatband_soc import PseudoError, band_count, cif_pseudos, soc_pseudos, spin_variant
 from .kpath import load_qe_snapshot, reciprocal_lattice_vectors, segment_length_inverse_angstrom
 from .wannier_inputs import parse_namelists, rewrite_namelists
 from .wannier_paths import automatic_path, qe_path_card
@@ -17,7 +18,7 @@ def parse_options(argv):
     parser.add_argument("source", nargs="?", help="SCF 输入文件或 CIF")
     parser.add_argument("--np", type=int, help="所有步骤的 MPI 进程数")
     parser.add_argument("--soc", choices=("off", "on", "both"), help="关闭、开启或对比 SOC（对比自动含 PDOS）")
-    parser.add_argument("--soc-pseudo-dir", help="按元素匹配全相对论 UPF 的目录，两组共用")
+    parser.add_argument("--soc-pseudo-dir", help="手动指定全相对论 UPF 目录，优先于自动选库，两组共用")
     parser.add_argument("--pdos", action="store_true", help="另算全网格投影，输出 Fatband 和 PDOS 组合图")
     parser.add_argument("--bands", help="从已有 bands 输入中读取 K_POINTS 和 nbnd")
     parser.add_argument("--project", default="", help="逗号分隔的投影组，如 Si:p,C,#2:s（默认按物种和角动量分组）")
@@ -106,6 +107,33 @@ def automatic_card(source, magnetic):
     return "\n".join(lines) + "\n"
 
 
+def print_cif_pseudos(labels, override, interactive):
+    # Stdout is a private line protocol for the Bash PW input writer.
+    with redirect_stdout(sys.stderr):
+        try:
+            directory, cutoff, matches = cif_pseudos(labels, override)
+        except PseudoError as exc:
+            if not interactive:
+                raise
+            selected = prompt_soc_directory(exc)
+            directory, cutoff, matches = cif_pseudos(labels, selected)
+        print(f" CIF 使用全相对论赝势库：{directory}")
+        if cutoff:
+            print(f" 采用 PseudoDojo normal 建议值，ecutwfc = {cutoff:g} Ry，请检查截断能收敛性。")
+    print(directory)
+    print(f"{cutoff:g}")
+    for element, name in matches:
+        print(element, name)
+
+
+def prompt_soc_directory(exc):
+    print(f" {exc}")
+    selected = read_text(" 请输入每个元素仅含一个全相对论 UPF 的目录：", input_fn=input, cancel="").strip()
+    if not selected:
+        raise exc
+    return selected
+
+
 def prepare(directory, source, bands, pdos=False, mode="input", pseudo_dir="", interactive=False):
     text = source.read_text(encoding="utf-8")
     settings = parse_namelists(text)
@@ -122,17 +150,13 @@ def prepare(directory, source, bands, pdos=False, mode="input", pseudo_dir="", i
         raise ValueError("暂不支持附加 K 点，请移除 ADDITIONAL_K_POINTS")
     if mode not in ("input", "on", "off", "both"):
         raise ValueError("无效的 SOC 计算模式")
-    if mode in ("both", "on"):
+    if mode in ("both", "on") or (mode == "input" and system.get("lspinorb")):
         try:
             text = soc_pseudos(text, settings, pseudo_dir)
         except PseudoError as exc:
             if not interactive:
                 raise ValueError(f"{exc}。请使用 --soc-pseudo-dir 或 QBOX_SOC_PSEUDO_DIR 指定赝势目录") from exc
-            print(f" {exc}")
-            selected = read_text(" 请输入每个元素仅含一个全相对论 UPF 的目录：", input_fn=input, cancel="").strip()
-            if not selected:
-                raise
-            text = soc_pseudos(text, settings, selected)
+            text = soc_pseudos(text, settings, prompt_soc_directory(exc))
     pdos = pdos or mode == "both"
     # Generate the path once, including any segment breaks, for both variants.
     template_spinor = system.get("noncolin", False)
@@ -228,7 +252,9 @@ def projection_file(directory):
 
 if __name__ == "__main__":
     try:
-        if sys.argv[1] == "prepare":
+        if sys.argv[1] == "cif-pseudos":
+            print_cif_pseudos(sys.argv[4:], sys.argv[2], sys.argv[3] == "1")
+        elif sys.argv[1] == "prepare":
             prepare(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], sys.argv[5] == "1",
                     sys.argv[6], sys.argv[7], sys.argv[8] == "1")
         elif sys.argv[1] == "save-mesh":

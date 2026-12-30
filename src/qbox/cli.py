@@ -125,7 +125,7 @@ Configuration:
   QBOX_PYTHON             Python executable for plots and analysis
   QBOX_MULTIWFN_HOME      Directory containing Multiwfn
   QBOX_PSEUDO_ROOT        Root directory of pseudopotential libraries
-  QBOX_SOC_PSEUDO_DIR     Optional fully relativistic UPF directory for task 41
+  QBOX_SOC_PSEUDO_DIR     Override automatic fully relativistic UPF selection in task 41
   QBOX_QE_ENV_SCRIPT      Optional QE environment script
   QBOX_ONEAPI_ENV_SCRIPT  Optional compiler/MPI environment script
 

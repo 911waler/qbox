@@ -1,5 +1,6 @@
 """QE 7 projection, path, PDOS and workflow contracts, without running QE."""
 import csv
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -64,6 +66,10 @@ class FatbandTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        self.library = self.root / "tables" / "current"
+        env = patch.dict(os.environ, QBOX_PSEUDO_ROOT=str(self.library), QBOX_SOC_PSEUDO_DIR="")
+        env.start()
+        self.addCleanup(env.stop)
         self.source = self.root / "si.scf.in"
         self.source.write_text(SCF)
         self.template = self.root / "path.in"
@@ -163,6 +169,116 @@ class FatbandTests(unittest.TestCase):
         pp.mkdir()
         (pp / "Si.rel.upf").write_text('<PP_HEADER element="Si " has_so="T" relativistic="full"/>')
         return pp
+
+    def soc_library(self, shared=False):
+        pp = self.library.parent / "soc/current" if shared else self.library / "QE/SOC"
+        pp.mkdir(parents=True)
+        (pp / "FR-Si.upf").write_text(
+            '<PP_HEADER element="Si" relativistic="full" functional="PBE" has_so="T"/>')
+        return pp
+
+    def test_auto_soc_pair_replaces_scalar_species_in_every_pw_input(self):
+        pp = self.soc_library(shared=True)
+        scalar = self.root / "scalar"
+        scalar.mkdir()
+        (scalar / "Si.UPF").write_text('<PP_HEADER element="Si" has_so="F"/>')
+        original = SCF.replace("./pp", str(scalar)).replace("Si 28.085 Si.UPF", "Si1 28.085 Si.UPF ! keep")
+        self.source.write_text(original)
+        with patch("qbox.io.fatband.read_text", side_effect=AssertionError("unexpected prompt")):
+            prepare(self.run, self.source, self.template, mode="both", interactive=True)
+        for variant in ("noSOC", "SOC"):
+            for stage in ("scf", "mesh", "bands"):
+                text = (self.run / variant / f"{stage}.in").read_text()
+                self.assertIn("Si1 28.085 FR-Si.upf ! keep", text)
+                self.assertEqual(parse_namelists(text)["control"]["pseudo_dir"], str(pp))
+        self.assertEqual(self.source.read_text(), original)
+
+    def test_auto_soc_on_and_input_soc_use_portable_table_but_off_never_switches(self):
+        pp = self.soc_library()
+        for mode in ("on", "input", "off"):
+            target = self.run / mode
+            target.mkdir()
+            self.source.write_text(SCF.replace("nat=2", "nat=2, noncolin=.true., lspinorb=.true.")
+                                   if mode == "input" else SCF)
+            prepare(target, self.source, self.template, mode=mode)
+            text = (target / "scf.in").read_text()
+            self.assertEqual(parse_namelists(text)["control"]["pseudo_dir"],
+                             "./pp" if mode == "off" else str(pp))
+            self.assertIn("Si.UPF" if mode == "off" else "FR-Si.upf", text)
+
+    def test_named_full_and_explicit_override_take_precedence_over_default(self):
+        self.soc_library()
+        named = self.full_pseudos()
+        self.source.write_text(SCF.replace("./pp", str(named)).replace("Si.UPF", "Si.rel.upf"))
+        prepare(self.run, self.source, self.template, mode="on")
+        self.assertIn("Si.rel.upf", (self.run / "scf.in").read_text())
+        override = self.root / "explicit"
+        override.mkdir()
+        (override / "other.UPF").write_bytes((named / "Si.rel.upf").read_bytes())
+        prepare(override, self.source, self.template, mode="on", pseudo_dir=override)
+        self.assertIn("other.UPF", (override / "scf.in").read_text())
+        with self.assertRaisesRegex(ValueError, "目录不存在"):
+            prepare(self.run, self.source, self.template, mode="both", pseudo_dir=self.root / "typo")
+
+    def test_auto_soc_rejects_incomplete_or_ambiguous_table_before_launch(self):
+        pp = self.soc_library()
+        (pp / "also.UPF").write_bytes((pp / "FR-Si.upf").read_bytes())
+        with self.assertRaisesRegex(ValueError, "唯一"):
+            prepare(self.run, self.source, self.template, mode="on")
+        self.source.write_text(SCF.replace("ntyp=1", "ntyp=2").replace(
+            "Si 28.085 Si.UPF", "Si 28.085 Si.UPF\nO 16 O.upf"))
+        (pp / "also.UPF").write_text('<PP_HEADER element="O" relativistic="scalar" has_so="T"/>')
+        with self.assertRaisesRegex(ValueError, "O .*全相对论"):
+            prepare(self.run, self.source, self.template, mode="both")
+        self.assertFalse((self.run / "noSOC").exists())
+
+    def test_cif_soc_only_table_resolves_relative_override_and_cutoffs_before_pw(self):
+        pp = self.soc_library()
+        self.assertFalse((self.library / "QE/SSSP").exists())
+        (pp / "oxygen.UPF").write_text('<PP_HEADER element="O" has_so="T"/>')
+        (pp / "library.json").write_text("{}")
+        hints = {element: dict(sha256=hashlib.sha256((pp / filename).read_bytes()).hexdigest(),
+                               ecutwfc_ry=cutoff)
+                 for element, filename, cutoff in (("Si", "FR-Si.upf", 36), ("O", "oxygen.UPF", 84))}
+        (pp / "cutoffs.json").write_text(json.dumps(dict(elements=hints)))
+        script = r"""
+            QBOX_TEST_MODE=1 source "$1" || exit
+            PWIN_SOC_PROJECT="$PWD"
+            PWIN_SOC_INTERACTIVE=0
+            cd run || exit
+            ntyp=2; atmtype=([1]=Si [2]=O)
+            declare -A pwin_soc_files
+            qe_fatband_cif_pseudos || exit
+            pseudolib=SOC
+            pseudo_dir_by_lib SOC
+            pseudo_file_by_lib SOC 14
+            pseudo_file_by_lib SOC 8
+            default_cutoffs_from_pseudos 35 400
+        """
+        env = dict(os.environ, QBOX_PYTHON=sys.executable, QBOX_SOC_PSEUDO_DIR=str(pp.relative_to(self.root)),
+                   QBOX_PSEUDO_ROOT="")
+        result = subprocess.run(["bash", "-c", script, "test-soc", str(ROOT / "qbox")], env=env,
+                                cwd=self.root, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [str(pp), "FR-Si.upf", "oxygen.UPF", "84 336"])
+        (pp / "FR-Si.upf").write_text('<PP_HEADER element="Si" has_so="T"/>')
+        with self.assertRaisesRegex(ValueError, "校验失败"):
+            prepare(self.run, self.source, self.template, mode="on")
+
+    def test_auto_soc_does_not_silently_substitute_a_different_functional(self):
+        self.soc_library()
+        self.source.write_text(SCF.replace("nat=2", "nat=2, input_dft='PBEsol'"))
+        with self.assertRaisesRegex(ValueError, "泛函不同"):
+            prepare(self.run, self.source, self.template, mode="on")
+
+    def test_missing_element_allows_interactive_replacement_once(self):
+        auto = self.soc_library()
+        (auto / "FR-Si.upf").unlink()
+        pp = self.full_pseudos()
+        with patch("qbox.io.fatband.read_text", return_value=str(pp)) as prompt:
+            prepare(self.run, self.source, self.template, mode="on", interactive=True)
+        prompt.assert_called_once()
+        self.assertIn("Si.rel.upf", (self.run / "scf.in").read_text())
 
     def test_both_reuses_input_path_and_grid_and_scales_empty_bands(self):
         before = self.source.read_bytes()

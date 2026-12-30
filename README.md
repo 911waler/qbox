@@ -211,7 +211,7 @@ Run from the project directory with QE and MPI available. Task 41 asks for **1 w
 ```bash
 qbox 41 sample.scf.in
 qbox --task fatband si.scf.in --np 4 --soc off
-qbox --task fatband sample.cif --np 4 --soc on --soc-pseudo-dir ./fully-relativistic --pdos
+qbox --task fatband sample.cif --np 4 --soc on --pdos
 qbox --task 41 CsPbBr3.scf.in --np 4 --soc both
 qbox --task 41 --plot-only FATBAND/CsPbBr3 --project 'Cs:s,Br:p,Pb:p,Pb:s'
 qbox --task fatband sample.scf.in --bands custom.bands.in --project 'Pb:p,Br:p,C:p,Pb:s' --np 4
@@ -222,7 +222,9 @@ Mode 3 always includes PDOS. Each of `noSOC/` and `SOC/` gets its own SCF densit
 
 The parent directory contains `Fatband_PDOS_comparison.{png,pdf,svg}` and `comparison.json`. The upper row is without SOC and the lower row includes SOC, with bands on the left and PDOS on the right. Both use the same energy range, DOS scale and colors, with independent energy references. The reported path gap change is SOC minus noSOC. Redraw the parent directory for both rows or one branch for a single plot.
 
-SOC requires [fully relativistic pseudopotentials](https://www.quantum-espresso.org/Doc/pw_user_guide/node10.html). Explicitly mixed UPFs trigger a notice identifying scalar species. An all-scalar input triggers a directory prompt in interactive mode or an error in batch mode. Use `--soc-pseudo-dir` or `QBOX_SOC_PSEUDO_DIR` to select a directory containing one fully relativistic UPF per element for both branches. The workflow checks UPF headers and rejects ambiguous matches. Review the functional, valence and cutoffs after switching libraries.
+For SOC, CIF inputs use the [fully relativistic table](docs/soc-pseudopotentials.md) directly. SCF inputs retain a complete set of fully relativistic UPFs. Otherwise qbox looks for a replacement set in `$QBOX_PSEUDO_ROOT/QE/SOC`. For a root named `current` it also checks the sibling `soc/current`. Mode 1 leaves the library unchanged.
+
+Use `--soc-pseudo-dir DIR` or `QBOX_SOC_PSEUDO_DIR` to override the selection. One fully relativistic UPF per element must match by header. Missing or ambiguous matches prompt for another directory in interactive mode and stop batch runs before QE starts. Without a configured table, [explicitly mixed inputs](https://www.quantum-espresso.org/Doc/pw_user_guide/node10.html) retain their scalar species with a notice. Check the functional, valence, band count and cutoffs when switching libraries.
 
 Each run gets a fresh `FATBAND/<file-prefix>/` directory, adding a unique suffix on conflict. Relative pseudopotential paths resolve from the project directory. The SCF input supplies the physical model, subject to the selected SOC mode. A CIF uses the default qbox SCF generator. For the path and band count, the workflow reads `--bands`, then matching `.bands.in` or `.band.in` files in `BAND/` or the project directory. It supports `crystal_b` and `tpiba_b`. Without a template, SeeK-path generates an original-cell path with at least four intervals per segment and spacing up to 0.04 Å⁻¹. If neither input sets `nbnd`, the workflow adds at least eight bands and at least 50% to the SCF state count.
 

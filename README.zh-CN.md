@@ -167,7 +167,7 @@ qbox --task 12 sample.cif
 ```bash
 qbox 41 sample.scf.in
 qbox --task fatband si.scf.in --np 4 --soc off
-qbox --task fatband sample.cif --np 4 --soc on --soc-pseudo-dir ./fully-relativistic --pdos
+qbox --task fatband sample.cif --np 4 --soc on --pdos
 qbox --task 41 CsPbBr3.scf.in --np 4 --soc both
 qbox --task 41 --plot-only FATBAND/CsPbBr3 --project 'Cs:s,Br:p,Pb:p,Pb:s'
 qbox --task fatband sample.scf.in --bands custom.bands.in --project 'Pb:p,Br:p,C:p,Pb:s' --np 4
@@ -176,7 +176,8 @@ qbox --task fatband --plot-only FATBAND/sample --project 'Organic=#9-32+#35,Fram
 
 - 第 3 项自动启用 PDOS，在 `noSOC/` 和 `SOC/` 分别完成 SCF、全网格 NSCF、网格投影、路径能带和路径投影。两组共用结构、赝势、路径和均匀网格，独立保存电荷密度和波函数。对非磁性输入，开启时同时设置 `noncolin`、`lspinorb`，从标量到旋量时将带数加倍。共线磁性输入需要先明确非共线磁性模型。
 - 对比图 `Fatband_PDOS_comparison.{png,pdf,svg}` 位于两组的上级目录。上排关闭 SOC，下排开启 SOC，每排左侧为 Fatband、右侧为 PDOS。两排共用能量范围、DOS 刻度和轨道配色，能量零点按各组独立确定。`comparison.json` 记录两组能量基准、路径带隙和带隙变化（开减关）。重绘时指定上级目录即可重绘两排，指定某个子目录则只重绘该组。
-- 开启 SOC 前检查 UPF。原 SCF 可显式指定全相对论与标量混合的赝势组合，程序会提示哪些物种使用标量赝势。全部为标量时无法计算 SOC。可通过 `--soc-pseudo-dir` 或 `QBOX_SOC_PSEUDO_DIR` 提供每种元素各一份的全相对论 UPF，交互模式下缺少时也可按提示输入目录。按元素从 UPF 头匹配，若有多个候选则要求先明确选择。更换赝势后请核对泛函、价电子数和截断能。参考 [QE 自旋轨道耦合说明](https://www.quantum-espresso.org/Doc/pw_user_guide/node10.html)。
+- 选 2 或 3 时，CIF 直接使用[全相对论赝势库](docs/soc-pseudopotentials.md)。已有 SCF 若全部使用含 SOC 信息的 UPF，则保留原文件选择。否则 qbox 会尝试按元素从 `$QBOX_PSEUDO_ROOT/QE/SOC` 匹配整套赝势。若根目录名为 `current`，还会检查同级的 `soc/current`。选 1 时不自动换库。
+- 可用 `--soc-pseudo-dir DIR` 或 `QBOX_SOC_PSEUDO_DIR` 指定优先使用的目录。按 UPF 文件头判定元素，每种元素需要唯一的全相对论候选。缺少或重复时，交互模式允许重选目录，批处理会在计算前报错。未配置自动库时，显式混用的原始输入会保留并提示标量物种。更换库后请核对泛函、价电子数、能带数和截断能。参见 [QE 自旋轨道耦合说明](https://www.quantum-espresso.org/Doc/pw_user_guide/node10.html)。
 - 每次计算在 `FATBAND/<文件前缀>/` 新建独立的输入、日志和临时目录。已存在时使用带随机后缀的新目录。程序从项目根目录执行 SCF、路径上的 `pw.x` 和 `projwfc.x`，相对赝势路径以项目根目录为准。保留原有 SCF、能带和波函数文件。
 - 路径优先采用 `--bands` 指定的输入，然后查找 `BAND/` 和当前目录中的同前缀 `.bands.in` 或 `.band.in`。只取其中的 `K_POINTS crystal_b` 或 `tpiba_b` 及 `nbnd`，以 SCF 为基础按所选模式调整 SOC。无路径时用 SeeK-path 在当前晶胞生成路径，每段至少 4 个间隔，间距不超过 0.04 Å⁻¹。若两份输入都未指定 `nbnd`，则按 SCF 实际带数增加至少 8 条、至少 50% 的空带余量。
 - `--pdos` 在路径计算前增加均匀网格 NSCF 和投影步骤，沿用 SCF 的 `K_POINTS automatic` 网格和偏移，展开为全网格。请按体系收敛性选择网格。高斯核为 exp[−(ΔE/δ)²]/(√π δ)，δ = 0.005 Ry，能量步长为 0.005 eV。单算模式省略该选项时只运行投影能带。
