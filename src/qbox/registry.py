@@ -50,7 +50,7 @@ TASKS = (
     TaskSpec(29, "dopant-pdos", "分析 QE 掺杂原子及近邻 PDOS", "后处理功能", "analyze_qe_dopant_pdos"),
     TaskSpec(30, "scf-to-nscf", "将 scf 输入文件转换为 nscf 输入文件", "其他功能", "scf2nscf"),
     TaskSpec(31, "constraints", "固定 slab 模型中的原子", "其他功能", "qbox_constraints_menu"),
-    TaskSpec(32, "convergence", "监控 SCF/relax/vc-relax 能量收敛", "其他功能", "conver"),
+    TaskSpec(32, "convergence", "监控 SCF/relax/vc-relax 能量收敛", "其他功能", "qbox_convergence_menu"),
     TaskSpec(33, "ecut-scan", "ecutwfc 和 ecutrho 收敛性测试", "其他功能", "qe_action_ecut_scan"),
     TaskSpec(34, "kpoint-scan", "K 点网格收敛性测试", "其他功能", "qe_action_kpoint_scan"),
     TaskSpec(35, "cluster-velocities", "为团簇/分子生成指定动能的 ATOMIC_VELOCITIES", "其他功能", "cluster_velocities"),
@@ -59,6 +59,7 @@ TASKS = (
     TaskSpec(38, "vasp-to-cif", "vasp 转 cif", "其他功能", "qe_action_vasp_to_cif"),
     TaskSpec(39, "plot-phonons", "绘制 QE 声子谱图", "绘图功能", "plot_qe_phonon"),
     TaskSpec(40, "phonons", "声子计算", "执行计算", "run_qe_phonon_calculation"),
+    TaskSpec(41, "fatband", "投影能带计算 (Fatband)", "执行计算", "run_qe_fatband_calculation"),
 )
 
 _BY_ID = {str(task.id): task for task in TASKS}

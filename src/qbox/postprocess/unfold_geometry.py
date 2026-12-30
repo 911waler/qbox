@@ -22,9 +22,13 @@ def main(argv=None):
     if not math.isfinite(k_spacing) or k_spacing <= 0:
         raise SystemExit("原胞高对称路径 K 点间距必须是正数")
     output = pathlib.Path(output_text)
-    primitive = Structure.from_file(primitive_path)
-    supercell = Structure.from_file(supercell_path)
-    defect = Structure.from_file(defect_path)
+    from qbox.io.cif_structure import load_ordered_cif
+    def read_ordered(path):
+        source = load_ordered_cif(path)
+        return Structure(source.lattice, source.elements, source.positions), source.labels
+    primitive, primitive_labels = read_ordered(primitive_path)
+    supercell, _ = read_ordered(supercell_path)
+    defect, _ = read_ordered(defect_path)
 
     a_pc = np.asarray(primitive.lattice.matrix, dtype=float)
     a_sc = np.asarray(supercell.lattice.matrix, dtype=float)
@@ -69,12 +73,13 @@ def main(argv=None):
             f"max|A_defect-A_SC|={defect_lattice_error:.3e} Angstrom"
         )
 
+    types = {label:index+1 for index,label in enumerate(dict.fromkeys(primitive_labels))}
     cell = (
         a_pc,
         np.asarray(primitive.frac_coords, dtype=float),
-        [int(site.specie.Z) for site in primitive],
+        [types[label] for label in primitive_labels],
     )
-    path_data = seekpath.get_path(cell)
+    path_data = seekpath.get_path_orig_cell(cell)
     point_coords = path_data["point_coords"]
     segments = path_data["path"]
     if not segments:

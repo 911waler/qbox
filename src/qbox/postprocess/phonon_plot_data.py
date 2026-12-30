@@ -33,33 +33,15 @@ def _numbers(text):
 
 
 def _read_gp(path):
-    rows, breaks, pending_break = [], set(), False
-    width = None
-    for number, line in enumerate(path.read_text(encoding='utf-8-sig').splitlines(), 1):
-        if not line.strip():
-            pending_break = bool(rows)
-            continue
-        body = re.split(r'[#!]', line, maxsplit=1)[0].strip()
-        if not body:
-            continue
-        values = _numbers(body)
-        if len(values) < 4 or (len(values) - 1) % 3:
-            raise ValueError(f'{path.name} 第 {number} 行需要距离列和 3N 个频率列。')
-        if width is not None and len(values) != width:
-            raise ValueError(f'{path.name} 第 {number} 行列数与前文不一致。')
-        if pending_break:
-            breaks.add(len(rows))
-        pending_break = False
-        width = len(values)
-        rows.append(values)
-    if len(rows) < 2:
+    from qbox.io.matdyn import read_gnuplot
+    x, modes, breaks = read_gnuplot(path.read_text(encoding='utf-8-sig'))
+    if len(x) < 2:
         raise ValueError('声子色散至少需要两个不同的 q 点；空文件或单点频率不适合绘制色散。')
-    data = np.asarray(rows, dtype=float)
-    return data[:, 0], data[:, 1:], breaks
+    return x, modes, breaks
 
 
 def _read_freq(path):
-    from qbox.postprocess.phonon_plot import read_frequencies
+    from qbox.io.matdyn import read_frequencies
     points, modes = read_frequencies(path.read_text(encoding='utf-8-sig'))
     if len(points) < 2 or modes.shape[1] % 3:
         raise ValueError('声子色散需要至少两个 q 点以及 3N 个频率分支。')

@@ -6,6 +6,10 @@ qbox is a command-line toolkit for preparing, running, and post-processing
 Quantum ESPRESSO workflows. It supports common SCF, relaxation, NSCF, band,
 PDOS, phonon, molecular-dynamics, and convergence-scan tasks.
 
+See the [0.1.3 release notes](docs/releases/0.1.3.md) for task 41, SOC comparisons, rounded CIF symmetry and oxidation-label compatibility.
+
+See the [0.1.2 repair notes](docs/releases/0.1.2.md) for structure and output validation changes.
+
 ## Installation (recommended)
 
 Use the same lightweight `qbox-<version>-linux-installer.tar.gz` for personal
@@ -69,7 +73,7 @@ Maintainers can build the wheel and unified installer with:
 
 ```bash
 python -m pip wheel --no-deps . -w dist/lightweight
-python tools/build-lightweight-installer.py --wheel dist/lightweight/qbox-0.1.0-py3-none-any.whl --output dist/lightweight
+python tools/build-lightweight-installer.py --wheel dist/lightweight/qbox-0.1.3-py3-none-any.whl --output dist/lightweight
 ```
 
 The builder reads the version from wheel metadata and emits a deterministic
@@ -172,6 +176,34 @@ IDs 11–37 move to 12–38. Named tasks, legacy argument positions and PW prese
 a numeric filename and a task ID; the remaining arguments are input paths, not
 legacy selectors. Tasks may still ask for workflow-specific choices. The module
 entry `python -m qbox` is also available after installation.
+
+## Projected bands and PDOS (task 41)
+
+Run from the project directory with QE and MPI available. Task 41 asks for **1 without SOC**, **2 with SOC** or **3 both**, then the MPI process count. The first two modes offer optional PDOS. For batch runs, specify `--np` and `--soc off|on|both`. With `--np` alone, the input spin settings are preserved.
+
+```bash
+qbox 41 sample.scf.in
+qbox --task fatband si.scf.in --np 4 --soc off
+qbox --task fatband sample.cif --np 4 --soc on --soc-pseudo-dir ./fully-relativistic --pdos
+qbox --task 41 CsPbBr3.scf.in --np 4 --soc both
+qbox --task 41 --plot-only FATBAND/CsPbBr3 --project 'Cs:s,Br:p,Pb:p,Pb:s'
+qbox --task fatband sample.scf.in --bands custom.bands.in --project 'Pb:p,Br:p,C:p,Pb:s' --np 4
+qbox --task fatband --plot-only FATBAND/sample --project 'Organic=#9-32+#35,Framework=#1-8+#33-34'
+```
+
+Mode 3 always includes PDOS. Each of `noSOC/` and `SOC/` gets its own SCF density, mesh projection, band projection and scratch directory. The geometry, UPFs, path, mesh and shifts are identical. Switching a nonmagnetic scalar input to spinors enables both `noncolin` and `lspinorb` and doubles the band count. Supply a noncollinear model for magnetic SOC calculations.
+
+The parent directory contains `Fatband_PDOS_comparison.{png,pdf,svg}` and `comparison.json`. The upper row is without SOC and the lower row includes SOC, with bands on the left and PDOS on the right. Both use the same energy range, DOS scale and colors, with independent energy references. The reported path gap change is SOC minus noSOC. Redraw the parent directory for both rows or one branch for a single plot.
+
+SOC requires [fully relativistic pseudopotentials](https://www.quantum-espresso.org/Doc/pw_user_guide/node10.html). Explicitly mixed UPFs trigger a notice identifying scalar species. An all-scalar input triggers a directory prompt in interactive mode or an error in batch mode. Use `--soc-pseudo-dir` or `QBOX_SOC_PSEUDO_DIR` to select a directory containing one fully relativistic UPF per element for both branches. The workflow checks UPF headers and rejects ambiguous matches. Review the functional, valence and cutoffs after switching libraries.
+
+Each run gets a fresh `FATBAND/<file-prefix>/` directory, adding a unique suffix on conflict. Relative pseudopotential paths resolve from the project directory. The SCF input supplies the physical model, subject to the selected SOC mode. A CIF uses the default qbox SCF generator. For the path and band count, the workflow reads `--bands`, then matching `.bands.in` or `.band.in` files in `BAND/` or the project directory. It supports `crystal_b` and `tpiba_b`. Without a template, SeeK-path generates an original-cell path with at least four intervals per segment and spacing up to 0.04 Å⁻¹. If neither input sets `nbnd`, the workflow adds at least eight bands and at least 50% to the SCF state count.
+
+SCF is followed by a fixed-density path calculation and `projwfc.x`. Optional `--pdos` adds an independent full-grid NSCF and projection before the path run, using the SCF `K_POINTS automatic` grid and shifts. Choose a converged mesh. The Gaussian kernel exp[−(ΔE/δ)²]/(√π δ) uses δ = 0.005 Ry and a 0.005 eV step.
+
+Groups default to QE species and angular momentum. Select species, shells, or one-based atom indices with `Si`, `Si:p`, `#2:s`, or `name=#1-5+#9`. Adjust example indices to the actual structure. Terms in one group form a union. Different groups may overlap. Marker color tracks the largest selected projection and diameter scales with its weight. Near-degenerate states within 0.1 meV at the same k and spin are averaged for display and edge reporting. The full `fatband.csv` retains native energies and raw squared Löwdin amplitudes from the same `atomic_proj.xml`, with k coordinates and distances in 2π/alat.
+
+For separated fixed-occupation bands with known filling, the plots use the sampled path midgap and `band_edges.csv` reports weights and fractions of all projected weight. These fractions do not measure spatial charge. Other runs use the SCF Fermi level, highest occupied level or absolute energy. See `summary.json`, `fatband.png`, `fatband.pdf` and optional `pdos.csv`. Keep the run inputs, logs, `tmp/<QE-prefix>.save/atomic_proj.xml` and optional `mesh.xml` for `--plot-only`. Redraws use a fresh `redraw-*` subdirectory when a CSV exists and require no QE runs.
 
 ## Wannier90 inputs
 
@@ -296,7 +328,7 @@ QBOX_PYTHON=/path/to/python3 bash tests/run.sh
 
 Tests cover file outputs, menus, dispatch, failure propagation, cleanup and Python
 module behavior using fixtures; they do not launch production QE calculations.
-After building a wheel, run `python tools/verify-wheel.py dist/qbox-0.1.0-py3-none-any.whl`
+After building a wheel, run `python tools/verify-wheel.py dist/qbox-0.1.3-py3-none-any.whl`
 with the analysis dependencies available to check an isolated local installation.
 
 ## Citation

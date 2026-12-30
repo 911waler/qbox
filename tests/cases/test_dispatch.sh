@@ -34,7 +34,7 @@ DISPATCH_TABLE='0 pwin
 29 analyze_qe_dopant_pdos
 30 scf2nscf
 31 qbox_constraints_menu
-32 conver
+32 qbox_convergence_menu
 33 qe_action_ecut_scan
 34 qe_action_kpoint_scan
 35 cluster_velocities
@@ -42,9 +42,10 @@ DISPATCH_TABLE='0 pwin
 37 qe_action_cif_to_vasp
 38 qe_action_vasp_to_cif
 39 plot_qe_phonon
-40 run_qe_phonon_calculation'
+40 run_qe_phonon_calculation
+41 run_qe_fatband_calculation'
 
-DIRECT_ACTION_IDS='0 1 7 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40'
+DIRECT_ACTION_IDS='0 1 7 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41'
 
 table_handler_for_id() {
     awk -v wanted="$1" '$1 == wanted {print $2; exit}' <<<"$DISPATCH_TABLE"
@@ -318,7 +319,7 @@ test_direct_detection_covers_ids_in_both_supported_positions() {
     local sandbox input id
     sandbox="$(new_sandbox)" || return 1
     input="$sandbox/sample.cif"
-    for id in $(seq 9 40); do
+    for id in $(seq 9 41); do
         qe_prepare_invocation "$id" "$input" "$sandbox/extra" || return 1
         qe_detect_direct_action || return 1
         assert_eq "$id" "${QE_DIRECT_ACTION-}" "argument-1 action $id was not detected" || return 1

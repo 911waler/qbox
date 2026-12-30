@@ -112,9 +112,51 @@ function calc_qe_unfold_effective_mass (){
 	return "$status"
 }
 
+function qe_fit_effective_mass_for_dir (){
+	if [ "$#" -ne 10 ]; then
+		echo ' 错误：有效质量拟合需要目录、四个来源文件和五个拟合参数。' >&2
+		return 2
+	fi
+	local band_dir="$1" band_input="$2" bands_output="$3" qe_output="$4" scf_output="$5"
+	local npts="$6" emin_tol="$7" tol="$8" valley_Ewin="$9" jump_tol="${10}"
+	local command_desc status file
+	for file in "${band_dir}/CBM.dat" "$band_input" "$bands_output" "$qe_output" "$scf_output"; do
+		if [ ! -s "$file" ]; then
+			echo " 错误：有效质量拟合输入缺失或为空：${file}。" >&2
+			return 1
+		fi
+	done
+
+	command_desc="qbox 内置 calc_em_from_CBM-QE.py -b ${band_dir}/CBM.dat --band-input ${band_input} --bands-output ${bands_output} --qe-output ${qe_output} --scf-output ${scf_output} --converted-band ${band_dir}/CBM_Ainv.dat --converted-labels ${band_dir}/KLABELS_QE_Ainv -o ${band_dir}/EM.dat --png ${band_dir}/band-em.png --png_detail ${band_dir}/band-em-detail.png --npts ${npts} --emin_tol ${emin_tol} --tol ${tol} --valley_Ewin ${valley_Ewin} --jump_tol ${jump_tol}"
+	echo
+	echo " 开始计算有效质量：${command_desc}"
+	if qe_builtin_calc_em_qe -b "${band_dir}/CBM.dat" --band-input "$band_input" --bands-output "$bands_output" --qe-output "$qe_output" --scf-output "$scf_output" --converted-band "${band_dir}/CBM_Ainv.dat" --converted-labels "${band_dir}/KLABELS_QE_Ainv" -o "${band_dir}/EM.dat" --png "${band_dir}/band-em.png" --png_detail "${band_dir}/band-em-detail.png" --npts "$npts" --emin_tol "$emin_tol" --tol "$tol" --valley_Ewin "$valley_Ewin" --jump_tol "$jump_tol"; then
+		status=0
+	else
+		status=1
+	fi
+
+	echo
+	echo '=============================== 使用的命令 ==================================='
+	echo " 1) ${command_desc}"
+	echo '================================================================================'
+	echo
+	echo '=============================== 有效质量总结报告 ============================='
+	if [ "$status" == "0" ]; then
+		qe_print_status_line '有效质量是否计算成功' success
+		echo " 输出文件：${band_dir}/EM.dat"
+		echo " 转换后 CBM：${band_dir}/CBM_Ainv.dat"
+		echo " 转换后标签：${band_dir}/KLABELS_QE_Ainv"
+	else
+		qe_print_status_line '有效质量是否计算成功' failed
+	fi
+	echo '================================================================================'
+	return "$status"
+}
+
 function calc_qe_effective_mass (){
 	local data_source plot_scope band_dir band_input bands_output qe_output scf_output
-	local npts emin_tol tol valley_Ewin jump_tol command_desc status
+	local npts emin_tol tol valley_Ewin jump_tol
 
 	echo
 	echo ' 请选择有效质量数据来源：'
@@ -201,31 +243,8 @@ function calc_qe_effective_mass (){
 	valley_Ewin=`qe_prompt_default ' 请输入取点能量窗 valley_Ewin(eV)，直接回车使用 0.20。' '0.20'`
 	jump_tol=`qe_prompt_default ' 请输入相邻点能量跳跃阈值 jump_tol(eV)，直接回车使用 0.50。' '0.50'`
 
-	command_desc="qbox 内置 calc_em_from_CBM-QE.py -b ${band_dir}/CBM.dat --band-input ${band_input} --bands-output ${bands_output} --qe-output ${qe_output} --scf-output ${scf_output} --converted-band ${band_dir}/CBM_Ainv.dat --converted-labels ${band_dir}/KLABELS_QE_Ainv -o ${band_dir}/EM.dat --png ${band_dir}/band-em.png --png_detail ${band_dir}/band-em-detail.png --npts ${npts} --emin_tol ${emin_tol} --tol ${tol} --valley_Ewin ${valley_Ewin} --jump_tol ${jump_tol}"
-	echo
-	echo " 开始计算有效质量：${command_desc}"
-	if qe_builtin_calc_em_qe -b "${band_dir}/CBM.dat" --band-input "$band_input" --bands-output "$bands_output" --qe-output "$qe_output" --scf-output "$scf_output" --converted-band "${band_dir}/CBM_Ainv.dat" --converted-labels "${band_dir}/KLABELS_QE_Ainv" -o "${band_dir}/EM.dat" --png "${band_dir}/band-em.png" --png_detail "${band_dir}/band-em-detail.png" --npts "$npts" --emin_tol "$emin_tol" --tol "$tol" --valley_Ewin "$valley_Ewin" --jump_tol "$jump_tol"; then
-		status=0
-	else
-		status=1
-	fi
-
-	echo
-	echo '=============================== 使用的命令 ==================================='
-	echo " 1) ${command_desc}"
-	echo '================================================================================'
-	echo
-	echo '=============================== 有效质量总结报告 ============================='
-	if [ "$status" == "0" ]; then
-		qe_print_status_line '有效质量是否计算成功' success
-		echo " 输出文件：${band_dir}/EM.dat"
-		echo " 转换后 CBM：${band_dir}/CBM_Ainv.dat"
-		echo " 转换后标签：${band_dir}/KLABELS_QE_Ainv"
-	else
-		qe_print_status_line '有效质量是否计算成功' failed
-	fi
-	echo '================================================================================'
-	return "$status"
+	qe_fit_effective_mass_for_dir "$band_dir" "$band_input" "$bands_output" "$qe_output" "$scf_output" \
+		"$npts" "$emin_tol" "$tol" "$valley_Ewin" "$jump_tol"
 }
 
 function qe_detect_prefix_for_em (){
@@ -445,7 +464,7 @@ function run_qe_effective_mass_calculation (){
 	scf_cmd="cd ${em_dir} && mpirun -np ${pw_threads} pw.x -in ${calc_prefix}.scf.in 2>&1 | tee scf.out"
 	band_cmd="cd ${em_dir} && mpirun -np ${pw_threads} pw.x -in ${calc_prefix}.bands.in 2>&1 | tee band.out"
 	bandsx_cmd="cd ${em_dir} && mpirun -np ${bands_threads} bands.x -in bands.in 2>&1 | tee bands.out"
-	em_cmd="cd ${em_dir} && printf '1\n1\n\n\n\n\n\n' | ${script_dir}/qbox 24"
+	em_cmd="cd ${em_dir} && qbox --task fit-effective-mass"
 
 	echo
 	echo " 开始 EM/SCF..."
@@ -488,17 +507,24 @@ function run_qe_effective_mass_calculation (){
 			else
 				echo
 				echo ' 提取 EM/VBM.dat 和 EM/CBM.dat...'
-				if ( cd "$em_dir" && printf '1\n1\n' | "${script_dir}/qbox" 23 ); then
+				if qe_extract_band_edge_dat "$em_dir" "${em_dir}/band.out"; then
 					extract_status="success"
 				else
 					extract_status="failed"
 				fi
 
-				echo
-				echo ' 计算 EM/EM.dat...'
-				if ( cd "$em_dir" && printf '1\n1\n\n\n\n\n\n' | "${script_dir}/qbox" 24 ); then
-					em_status="success"
+				if [ "$extract_status" = success ]; then
+					echo
+					echo ' 计算 EM/EM.dat...'
+					if qe_fit_effective_mass_for_dir "$em_dir" "${em_dir}/${calc_prefix}.bands.in" \
+						"${em_dir}/bands.out" "${em_dir}/band.out" "${em_dir}/scf.out" \
+						6 1e-5 1e-3 0.20 0.50; then
+						em_status="success"
+					else
+						em_status="failed"
+					fi
 				else
+					echo ' VBM/CBM 提取未完整成功，已停止有效质量拟合；原有拟合结果未使用。'
 					em_status="failed"
 				fi
 			fi
@@ -510,7 +536,7 @@ function run_qe_effective_mass_calculation (){
 	echo " 1) ${scf_cmd}"
 	echo " 2) ${band_cmd}"
 	echo " 3) ${bandsx_cmd}"
-	echo " 4) cd ${em_dir} && qbox 23"
+	echo " 4) cd ${em_dir} && qbox --task band-edges"
 	echo " 5) ${em_cmd}"
 	echo '================================================================================'
 	echo

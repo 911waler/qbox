@@ -5,7 +5,7 @@ source_qbox
 test_choice_accepts_retry() {
     local result output output_file
     output_file="$(mktemp)" || return 1
-    qe_read_choice result '1 2' ' 请输入 1 或 2。' >"$output_file" <<'INPUT'
+    qe_read_choice result '1 2' ' 请输入 1 或 2。' >"$output_file" 2>&1 <<'INPUT'
 x
 2
 INPUT

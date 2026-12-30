@@ -4,6 +4,8 @@
 
 qbox 是一个用于准备、运行和后处理 Quantum ESPRESSO 工作流的命令行工具包，支持常见的 SCF、结构弛豫、NSCF、能带、PDOS、声子、分子动力学和收敛性扫描任务。
 
+[0.1.3 更新说明](docs/releases/0.1.3.md) 包含任务 41 的 SOC 对比功能、CIF 对称性和氧化态标记修复。
+
 ## 安装（推荐）
 
 同一 `qbox-<版本>-linux-installer.tar.gz` 支持个人与管理员安装。预先准备 Python 3.10+
@@ -61,7 +63,7 @@ python -m qbox.install
 
 ```bash
 python -m pip wheel --no-deps . -w dist/lightweight
-python tools/build-lightweight-installer.py --wheel dist/lightweight/qbox-0.1.0-py3-none-any.whl --output dist/lightweight
+python tools/build-lightweight-installer.py --wheel dist/lightweight/qbox-0.1.3-py3-none-any.whl --output dist/lightweight
 ```
 
 构建器从 wheel 元数据读取版本，输出确定性归档及 `.sha256`；同名已有产物内容不同时拒绝覆盖。
@@ -137,6 +139,30 @@ qbox --task 12 sample.cif
 数字脚本请按[编号迁移表](docs/releases/wannier-inputs.md)更新。使用 `--task` 后，其余参数视为输入路径，不再解释为旧编号或快捷选项，
 避免数字文件名与任务编号混淆；任务仍可能询问自身所需的参数。安装后也可通过
 `python -m qbox` 启动。
+
+## 投影能带与 PDOS（任务 41）
+
+在计算项目目录执行。可以从 SCF 输入启动，或让 qbox 从 CIF 按默认参数生成 SCF 输入。进入 41 后，选择 **1 不开启 SOC**、**2 开启 SOC** 或 **3 两组都计算**，再输入 MPI 进程数。前两项可单独选择是否加算 PDOS。批处理指定 `--np` 后用 `--soc off|on|both` 选择模式，省略 `--soc` 时沿用原 SCF 的自旋设置。
+
+```bash
+qbox 41 sample.scf.in
+qbox --task fatband si.scf.in --np 4 --soc off
+qbox --task fatband sample.cif --np 4 --soc on --soc-pseudo-dir ./fully-relativistic --pdos
+qbox --task 41 CsPbBr3.scf.in --np 4 --soc both
+qbox --task 41 --plot-only FATBAND/CsPbBr3 --project 'Cs:s,Br:p,Pb:p,Pb:s'
+qbox --task fatband sample.scf.in --bands custom.bands.in --project 'Pb:p,Br:p,C:p,Pb:s' --np 4
+qbox --task fatband --plot-only FATBAND/sample --project 'Organic=#9-32+#35,Framework=#1-8+#33-34'
+```
+
+- 第 3 项自动启用 PDOS，在 `noSOC/` 和 `SOC/` 分别完成 SCF、全网格 NSCF、网格投影、路径能带和路径投影。两组共用结构、赝势、路径和均匀网格，独立保存电荷密度和波函数。对非磁性输入，开启时同时设置 `noncolin`、`lspinorb`，从标量到旋量时将带数加倍。共线磁性输入需要先明确非共线磁性模型。
+- 对比图 `Fatband_PDOS_comparison.{png,pdf,svg}` 位于两组的上级目录。上排关闭 SOC，下排开启 SOC，每排左侧为 Fatband、右侧为 PDOS。两排共用能量范围、DOS 刻度和轨道配色，能量零点按各组独立确定。`comparison.json` 记录两组能量基准、路径带隙和带隙变化（开减关）。重绘时指定上级目录即可重绘两排，指定某个子目录则只重绘该组。
+- 开启 SOC 前检查 UPF。原 SCF 可显式指定全相对论与标量混合的赝势组合，程序会提示哪些物种使用标量赝势。全部为标量时无法计算 SOC。可通过 `--soc-pseudo-dir` 或 `QBOX_SOC_PSEUDO_DIR` 提供每种元素各一份的全相对论 UPF，交互模式下缺少时也可按提示输入目录。按元素从 UPF 头匹配，若有多个候选则要求先明确选择。更换赝势后请核对泛函、价电子数和截断能。参考 [QE 自旋轨道耦合说明](https://www.quantum-espresso.org/Doc/pw_user_guide/node10.html)。
+- 每次计算在 `FATBAND/<文件前缀>/` 新建独立的输入、日志和临时目录。已存在时使用带随机后缀的新目录。程序从项目根目录执行 SCF、路径上的 `pw.x` 和 `projwfc.x`，相对赝势路径以项目根目录为准。保留原有 SCF、能带和波函数文件。
+- 路径优先采用 `--bands` 指定的输入，然后查找 `BAND/` 和当前目录中的同前缀 `.bands.in` 或 `.band.in`。只取其中的 `K_POINTS crystal_b` 或 `tpiba_b` 及 `nbnd`，以 SCF 为基础按所选模式调整 SOC。无路径时用 SeeK-path 在当前晶胞生成路径，每段至少 4 个间隔，间距不超过 0.04 Å⁻¹。若两份输入都未指定 `nbnd`，则按 SCF 实际带数增加至少 8 条、至少 50% 的空带余量。
+- `--pdos` 在路径计算前增加均匀网格 NSCF 和投影步骤，沿用 SCF 的 `K_POINTS automatic` 网格和偏移，展开为全网格。请按体系收敛性选择网格。高斯核为 exp[−(ΔE/δ)²]/(√π δ)，δ = 0.005 Ry，能量步长为 0.005 eV。单算模式省略该选项时只运行投影能带。
+- `--project` 默认按 QE 物种和角动量分组。可指定 `Si`、`Si:p`、`#2:s` 或 `组名=#1-5+#9`。原子从 1 开始，按实际 QE 输入顺序编号，示例中的编号需要按结构调整。同组重复轨道只计一次，不同组可以重叠。对 SOC 旋量按对应的角动量汇总。图中颜色代表所选组中权重最大的组，圆点直径正比于该组的原始权重。
+- `fatband.csv` 保存逐态能量和未归一化的 Löwdin 投影权重，来自同一份 `atomic_proj.xml`。坐标和距离单位为 2π/alat。固定占据且可以确定分离的占据带与空带时，以路径带隙中点归零，输出 `band_edges.csv`。同一个 k 点、自旋通道内 0.1 meV 以内的近简并态在图中和带边表中取平均。带边比例的分母为全部轨道的已投影权重，不能解释为实空间电荷比例。路径带隙只覆盖所采样的路径。其余情况采用 SCF 费米能或最高占据能，缺失时保留原始能量。
+- `fatband.png`、`fatband.pdf`、`summary.json` 和可选的 `pdos.csv` 写入结果目录。重绘时指定该目录，保留其中的输入、日志和投影 XML（包括 `tmp/<QE前缀>.save/atomic_proj.xml` 和可选的 `mesh.xml`）。已有 CSV 时会另外创建 `redraw-*` 子目录。重绘不启动 QE。
 
 ## Wannier90 输入生成
 
@@ -243,7 +269,7 @@ QBOX_PYTHON=/path/to/python3 bash tests/run.sh
 测试通过固定样例验证输出、菜单、任务分发、失败传播、清理和 Python 模块行为，
 不运行生产 QE 计算。
 构建 wheel 后，可在具备分析依赖的环境中执行
-`python tools/verify-wheel.py dist/qbox-0.1.0-py3-none-any.whl`，验证独立临时目录安装。
+`python tools/verify-wheel.py dist/qbox-0.1.3-py3-none-any.whl`，验证独立临时目录安装。
 
 ## 引用
 

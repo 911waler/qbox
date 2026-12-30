@@ -30,7 +30,9 @@ def main(argv=None):
     if fft:
         x, y, z = fft[-1]
 
-    print(prefix, fermi, x, y, z)
+    # Whitespace-delimited shell readers must retain the positions of absent
+    # fields; otherwise an absent save prefix becomes the Fermi energy.
+    print(*(value or "-" for value in (prefix, fermi, x, y, z)))
 
 
 if __name__ == "__main__":

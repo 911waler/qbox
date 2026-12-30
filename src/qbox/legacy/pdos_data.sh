@@ -5,14 +5,14 @@ function qe_builtin_clean_pdos_next_steps (){
 		local target="$1"
 		echo
 		echo "后续建议："
-		echo "  继续使用 13) PDOS计算会自动执行内置 sumdos 与绘图步骤。"
+		echo "  继续使用 qbox --task pdos 会自动执行内置 sumdos 与绘图步骤。"
 		echo "  若需手动处理，请进入 $target 后确认 sumpdos.x 已在 PATH 中。"
 		echo
 		echo "绘制元素 DOS 和轨道 DOS："
-		echo "  qbox 20"
+		echo "  qbox --task plot-pdos"
 		echo
 		echo "分析掺杂原子及其近邻 PDOS："
-		echo "  qbox 28"
+		echo "  qbox --task dopant-pdos"
 	}
 function qe_builtin_clean_pdos (){
 	local dest recovered pdos_files f
@@ -150,4 +150,3 @@ function qe_builtin_sumdos (){
 }
 # <<< END BUILTIN: sumdos.sh
 # ===================== End built-in external tools =====================
-

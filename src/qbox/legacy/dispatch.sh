@@ -102,16 +102,19 @@ qbox_python() {
 }
 
 function qe_read_choice (){
-	local output_var="$1" allowed="$2" invalid_message="$3" input_value
+	local output_var="$1" allowed="$2" invalid_message="$3" input_value allowed_choice
 	[[ "$output_var" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || return 2
 	while true; do
-		if ! IFS= read -r input_value; then
+		if ! IFS=$' \t' read -r input_value; then
 			return 1
 		fi
-		case " $allowed " in
-			*" $input_value "*) printf -v "$output_var" '%s' "$input_value"; return 0 ;;
-		esac
-		echo "$invalid_message"
+		for allowed_choice in $allowed; do
+			if [ "$input_value" = "$allowed_choice" ]; then
+				printf -v "$output_var" '%s' "$input_value"
+				return 0
+			fi
+		done
+		echo "$invalid_message" >&2
 	done
 }
 
@@ -145,7 +148,7 @@ function qe_invocation_action_id (){
 		printf '%s\n' 1
 		return 0
 	fi
-	for action_id in {9..40}; do
+	for action_id in {9..41}; do
 		if [ "$arg1" = "$action_id" ] || [ "$arg2" = "$action_id" ] ||
 			{ [ "$action_id" = 36 ] && [ "$arg3" = "$action_id" ]; }; then
 			printf '%s\n' "$action_id"
@@ -219,7 +222,7 @@ function qe_prepare_invocation (){
 
 	if direct_action="$(qe_invocation_action_id "$QE_INVOCATION_ARG1" "$QE_INVOCATION_ARG2" "$QE_INVOCATION_ARG3")"; then
 		case "$direct_action" in
-			9|11|12|13|14|15|16|17|18|20|30|31|32|33|34|35|37|38|39|40)
+			9|11|12|13|14|15|16|17|18|20|30|31|32|33|34|35|37|38|39|40|41)
 				if [ "$QE_INVOCATION_ARG1" = "$direct_action" ]; then
 					qe_set_input_path "$QE_INVOCATION_ARG2" || return 1
 				fi

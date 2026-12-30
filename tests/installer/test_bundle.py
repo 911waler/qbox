@@ -107,7 +107,7 @@ class BundleTests(unittest.TestCase):
                             if case == 'wrong-name':
                                 content = content.replace(b'Name: qbox', b'Name: unrelated')
                             if case == 'bad-version':
-                                content = content.replace(b'Version: 0.1.0', b'Version: ../../bad')
+                                content = content.replace(b'Version: 0.1.3', b'Version: ../../bad')
                             if case == 'duplicate':
                                 target.writestr('other-1.0.dist-info/METADATA', content)
                         target.writestr(name, content)

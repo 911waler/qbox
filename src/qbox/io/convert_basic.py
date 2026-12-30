@@ -6,15 +6,10 @@ def main(argv=None):
     _argv = [__file__, *(sys.argv[1:] if argv is None else argv)]
     import math
     import re
-    import shlex
     import sys
     from pathlib import Path
 
     mode, infile, outfile = _argv[1], Path(_argv[2]), Path(_argv[3])
-
-
-    def number(value):
-        return float(re.sub(r"\([^)]*\)$", "", value.strip().strip("'\"")))
 
 
     def dot(a, b):
@@ -47,60 +42,9 @@ def main(argv=None):
 
 
     def read_cif(path):
-        lines = path.read_text(errors="ignore").splitlines()
-        scalars = {}
-        for line in lines:
-            stripped = line.strip()
-            if stripped.startswith("_"):
-                fields = shlex.split(stripped, comments=True, posix=True)
-                if len(fields) >= 2:
-                    scalars[fields[0].lower()] = fields[1]
-        keys = ("_cell_length_a", "_cell_length_b", "_cell_length_c", "_cell_angle_alpha", "_cell_angle_beta", "_cell_angle_gamma")
-        if not all(key in scalars for key in keys):
-            raise ValueError("CIF 缺少完整晶胞参数")
-        a, b, c = (number(scalars[key]) for key in keys[:3])
-        alpha, beta, gamma = (math.radians(number(scalars[key])) for key in keys[3:])
-        sg = math.sin(gamma)
-        cx = c * math.cos(beta)
-        cy = c * (math.cos(alpha) - math.cos(beta) * math.cos(gamma)) / sg
-        cz = math.sqrt(max(0.0, c * c - cx * cx - cy * cy))
-        lattice = [[a, 0.0, 0.0], [b * math.cos(gamma), b * sg, 0.0], [cx, cy, cz]]
-
-        atoms = []
-        i = 0
-        while i < len(lines):
-            if lines[i].strip().lower() != "loop_":
-                i += 1
-                continue
-            i += 1
-            headers = []
-            while i < len(lines) and lines[i].strip().startswith("_"):
-                headers.append(lines[i].strip().split()[0].lower())
-                i += 1
-            hmap = {name: idx for idx, name in enumerate(headers)}
-            xyz = ("_atom_site_fract_x", "_atom_site_fract_y", "_atom_site_fract_z")
-            if not all(key in hmap for key in xyz):
-                continue
-            symbol_key = "_atom_site_type_symbol" if "_atom_site_type_symbol" in hmap else "_atom_site_label"
-            while i < len(lines):
-                row = lines[i].strip()
-                if row.lower() == "loop_" or row.startswith("_") or row.lower().startswith("data_"):
-                    break
-                i += 1
-                if not row or row.startswith("#"):
-                    continue
-                fields = shlex.split(row, comments=True, posix=True)
-                if len(fields) < len(headers):
-                    continue
-                match = re.match(r"([A-Z][a-z]?)", fields[hmap[symbol_key]])
-                if not match:
-                    raise ValueError("CIF 原子标签中无法识别元素")
-                atoms.append((match.group(1), [number(fields[hmap[key]]) for key in xyz]))
-            if atoms:
-                break
-        if not atoms:
-            raise ValueError("CIF 中未找到分数坐标")
-        return lattice, atoms
+        from qbox.io.cif_structure import load_ordered_cif
+        structure = load_ordered_cif(path)
+        return structure.lattice, list(zip(structure.labels, structure.positions))
 
 
     def write_poscar(path, lattice, atoms):
@@ -131,6 +75,8 @@ def main(argv=None):
         if all(re.fullmatch(r"\d+", value) for value in symbols):
             raise ValueError("旧式 POSCAR 不含元素符号，无法可靠写出 CIF")
         counts = [int(value) for value in lines[6].split()]
+        if any(count <= 0 for count in counts):
+            raise ValueError("POSCAR counts must be positive")
         if len(symbols) != len(counts):
             raise ValueError("POSCAR 元素与计数不匹配")
         index = 7
@@ -172,12 +118,26 @@ def main(argv=None):
         path.write_text("\n".join(lines) + "\n")
 
 
+    from qbox.io.cif_structure import atomic_output, validate_geometry
     if mode == "cif2vasp":
         lattice, atoms = read_cif(infile)
-        write_poscar(outfile, lattice, atoms)
-    else:
+    elif mode == "vasp2cif":
         lattice, atoms = read_poscar(infile)
-        write_cif(outfile, lattice, atoms)
+    else:
+        raise ValueError("unknown conversion mode")
+    validate_geometry(lattice, [position for _, position in atoms])
+    with atomic_output(outfile, '.vasp' if mode == 'cif2vasp' else '.cif') as staged:
+        if mode == 'cif2vasp':
+            write_poscar(staged, lattice, atoms)
+            written_lattice, written_atoms = read_poscar(staged)
+            from qbox.io.cif_structure import OrderedCif, check_conversion
+            written = OrderedCif(written_lattice,[p for _,p in written_atoms],
+                                 [s for s,_ in written_atoms],[],[],[],'',1,False)
+            check_conversion(lattice,[s for s,_ in atoms],[p for _,p in atoms],written)
+        else:
+            write_cif(staged, lattice, atoms)
+            from qbox.io.cif_structure import load_ordered_cif, check_conversion
+            check_conversion(lattice,[s for s,_ in atoms],[p for _,p in atoms],load_ordered_cif(staged))
 
 
 if __name__ == "__main__":

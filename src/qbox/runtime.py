@@ -1,7 +1,6 @@
 """Bounded subprocess probes for the inherited QE runtime."""
 
 import os
-from pathlib import Path
 import re
 import signal
 import subprocess
@@ -11,10 +10,15 @@ import time
 
 def _process_snapshot():
     processes = {}
-    for entry in Path("/proc").glob("[0-9]*"):
+    # Probe cleanup samples every process several times, even on busy nodes.
+    # Read procfs as bytes to avoid Path allocation and text decoding per PID.
+    for pid in os.listdir("/proc"):
+        if not pid.isdecimal():
+            continue
         try:
-            fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
-            processes[int(entry.name)] = (int(fields[1]), int(fields[3]), fields[19])
+            with open(f"/proc/{pid}/stat", "rb", buffering=0) as handle:
+                fields = handle.read().rsplit(b")", 1)[1].split()
+            processes[int(pid)] = (int(fields[1]), int(fields[3]), fields[19])
         except (OSError, ValueError, IndexError):
             continue
     return processes

@@ -12,8 +12,8 @@ function qe_read_choice_with_timeout (){
 			if [ "$read_status" -le 128 ]; then
 				return "$read_status"
 			fi
-			echo
-			echo " ${timeout} 秒内未检测到输入，使用默认选择 ${default_value}。"
+			echo >&2
+			echo " ${timeout} 秒内未检测到输入，使用默认选择 ${default_value}。" >&2
 			input_value="$default_value"
 		fi
 	else
@@ -62,13 +62,14 @@ function qe_cleanup_register (){
 
 function qe_cleanup_unregister (){
     local target="$1" path kept=()
-    for path in "${QE_CLEANUP_PATHS[@]}"; do [ "$path" = "$target" ] || kept+=("$path"); done
-    QE_CLEANUP_PATHS=("${kept[@]}")
+    # Bash 4.2 treats an empty array as unset under nounset.
+    for path in ${QE_CLEANUP_PATHS[@]+"${QE_CLEANUP_PATHS[@]}"}; do [ "$path" = "$target" ] || kept+=("$path"); done
+    QE_CLEANUP_PATHS=(${kept[@]+"${kept[@]}"})
 }
 
 function qe_cleanup_all (){
     local path
-    for path in "${QE_CLEANUP_PATHS[@]}"; do
+    for path in ${QE_CLEANUP_PATHS[@]+"${QE_CLEANUP_PATHS[@]}"}; do
         qe_cleanup_path_is_managed "$path" && rm -rf -- "$path"
     done
     QE_CLEANUP_PATHS=()
@@ -87,7 +88,7 @@ function qe_structure_context_reset (){
 function qe_release_structure_context (){
     local structure_dir="${QE_STRUCT_DIR-}" path registered=0 status=0
     if [ -n "$structure_dir" ]; then
-        for path in "${QE_CLEANUP_PATHS[@]}"; do
+        for path in ${QE_CLEANUP_PATHS[@]+"${QE_CLEANUP_PATHS[@]}"}; do
             if [ "$path" = "$structure_dir" ]; then
                 registered=1
                 break
@@ -141,6 +142,9 @@ function qe_prepare_structure_context (){
         return 1
     }
     qe_validate_calc_prefix "$prefix" || return 1
+    case "${converted_file,,}" in
+        *.cif) qbox_python -m qbox.io.cif_structure validate "$converted_file" || return 1 ;;
+    esac
     require_multiwfn || return 1
     multiwfn_command="$(qbox_find_multiwfn)" || return 1
 
@@ -205,6 +209,16 @@ EOF_MWIN
         qe_release_structure_context
         return 1
     fi
+
+    case "${converted_file,,}" in
+        *.cif)
+            if ! qbox_python -m qbox.io.cif_structure check-qe "$converted_file" "$structure_tmp"; then
+                echo ' 错误：Multiwfn 输出与 CIF 的完整结构不一致，未生成计算输入。' >&2
+                qe_release_structure_context
+                return 1
+            fi
+            ;;
+    esac
 
     parsed="$(awk '
         function is_number(value) {
@@ -378,7 +392,8 @@ EOF_MWIN
 
 function qe_generate_in_staging (){
     local kind="${1-}" output="${2-}" generator="${3-}"
-    local stage source source_path stage_output status=0 cleanup_status
+    local stage source source_path stage_output status=0 cleanup_status dependency name
+    shift 3
     [ -n "$kind" ] && [ -n "$output" ] && [ -n "$generator" ] || return 2
     case "$kind" in
         *[!a-zA-Z0-9_-]*) return 2 ;;
@@ -406,12 +421,26 @@ function qe_generate_in_staging (){
     # Shared calculation filesystems may allow regular files but reject symlinks.
     # Copy the small structure inputs while keeping output publication atomic.
     cp -- "$QE_STRUCT_TMP" "$stage/${prefix}_QE.tmp" || status=$?
+    if [ "$status" -eq 0 ] && [ -n "${QE_STRUCT_INPUT-}" ]; then
+        source_path="$(readlink -f -- "$QE_STRUCT_INPUT")" || status=$?
+        source="${QE_STRUCT_INPUT##*/}"
+        case "$source" in
+            *.*) source="${prefix}.${source##*.}" ;;
+            *) source="${prefix}.structure" ;;
+        esac
+        if [ "$status" -eq 0 ]; then
+            cp -- "$source_path" "$stage/$source" || status=$?
+        fi
+    fi
     if [ "$status" -eq 0 ]; then
-        for source in "${prefix}.cif" "${prefix}.vasp" "${prefix}.gjf" "${prefix}.xyz" "${prefix}.pdb"; do
-            if [ -e "$source" ]; then
-                source_path="$(readlink -f -- "$source")" || { status=1; break; }
-                cp -- "$source_path" "$stage/$source" || { status=$?; break; }
+        for dependency in "$@"; do
+            name="${dependency##*/}"
+            if [ ! -f "$dependency" ] || [ ! -r "$dependency" ] || [ -e "$stage/$name" ]; then
+                echo " 错误：无法暂存输入依赖 '$dependency'。" >&2
+                status=1
+                break
             fi
+            cp -- "$dependency" "$stage/$name" || { status=$?; break; }
         done
     fi
     if [ "$status" -eq 0 ]; then

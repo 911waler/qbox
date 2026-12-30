@@ -33,16 +33,17 @@ class CliRegistryTests(unittest.TestCase):
         bundled_python = self.python_prefix / "bin/python3"
         bundled_python.write_text("", encoding="utf-8")
         bundled_python.chmod(0o755)
-        identity = {"qbox_version": "0.1.0", "runtime_sha256": "c" * 64}
+        from qbox import __version__
+        identity = {"qbox_version": __version__, "runtime_sha256": "c" * 64}
         identity_bytes = (
             json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
             + "\n"
         ).encode("utf-8")
-        self.release_id = "0.1.0-" + hashlib.sha256(identity_bytes).hexdigest()
+        self.release_id = __version__ + "-" + hashlib.sha256(identity_bytes).hexdigest()
         manifest = {
             "schema_version": 1,
             "product": "qbox",
-            "qbox_version": "0.1.0",
+            "qbox_version": __version__,
             "identity": identity,
             "release_id": self.release_id,
         }
@@ -84,9 +85,9 @@ class CliRegistryTests(unittest.TestCase):
 
     def test_registry_lists_every_legacy_task_once(self):
         registry = importlib.import_module("qbox.registry")
-        self.assertEqual([task.id for task in registry.TASKS], list(range(41)))
-        self.assertEqual(len({task.slug for task in registry.TASKS}), 41)
-        self.assertEqual(len({task.handler for task in registry.TASKS}), 41)
+        self.assertEqual([task.id for task in registry.TASKS], list(range(42)))
+        self.assertEqual(len({task.slug for task in registry.TASKS}), 42)
+        self.assertEqual(len({task.handler for task in registry.TASKS}), 42)
         for selector in ("0", "pw-input"):
             self.assertEqual(registry.get_task(selector).handler, "pwin")
         self.assertEqual(registry.get_task("28").handler, "qbox_nscf_menu")
@@ -121,24 +122,24 @@ class CliRegistryTests(unittest.TestCase):
         registry = importlib.import_module("qbox.registry")
         tasks = (
             *registry.TASKS,
-            registry.TaskSpec(41, "new-input", "新增输入任务", "输入文件生成", "new_input"),
-            registry.TaskSpec(42, "new-category", "新分类任务", "新增分类", "new_category"),
+            registry.TaskSpec(42, "new-input", "新增输入任务", "输入文件生成", "new_input"),
+            registry.TaskSpec(43, "new-category", "新分类任务", "新增分类", "new_category"),
         )
         menu = registry.render_menu(tasks)
-        self.assertEqual(menu.count("41) 新增输入任务"), 1)
-        self.assertEqual(menu.count("42) 新分类任务"), 1)
-        self.assertLess(menu.index("41) 新增输入任务"), menu.index("执行计算"))
+        self.assertEqual(menu.count("42) 新增输入任务"), 1)
+        self.assertEqual(menu.count("43) 新分类任务"), 1)
+        self.assertLess(menu.index("42) 新增输入任务"), menu.index("执行计算"))
         self.assertIn("新增分类", menu)
         self.assertEqual(menu.count("0) 生成 pw.x 输入文件"), 1)
 
     def test_private_registry_ids_and_handler_are_safe(self):
         result = self.run_module("qbox.registry", "--ids")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.split(), [str(i) for i in range(41)])
+        self.assertEqual(result.stdout.split(), [str(i) for i in range(42)])
         result = self.run_module("qbox.registry", "--handler", "14")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "qe_action_pdos\n")
-        for invalid in ("-1", "41", "00", "pw-input", "pwin; touch bad"):
+        for invalid in ("-1", "42", "00", "pw-input", "pwin; touch bad"):
             result = self.run_module("qbox.registry", "--handler", invalid)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(result.stdout, "")
@@ -147,18 +148,19 @@ class CliRegistryTests(unittest.TestCase):
         result = self.run_module("qbox", "--list")
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = result.stdout.splitlines()
-        self.assertEqual(len(lines), 42)
+        self.assertEqual(len(lines), 43)
         self.assertIn("pw-input", lines[1])
-        self.assertIn("vasp-to-cif", lines[-3])
-        self.assertIn("plot-phonons", lines[-2])
-        self.assertIn("phonons", lines[-1])
+        self.assertIn("vasp-to-cif", lines[-4])
+        self.assertIn("plot-phonons", lines[-3])
+        self.assertIn("phonons", lines[-2])
+        self.assertIn("声子计算", lines[-2])
         self.assertIn("执行计算", lines[-1])
-        self.assertIn("声子计算", lines[-1])
+        self.assertIn("fatband", lines[-1])
         self.assertIn("输入文件生成", result.stdout)
 
     def test_invalid_or_missing_explicit_task_never_runs_legacy(self):
         cli = importlib.import_module("qbox.cli")
-        for args in (["--task"], ["--task", "41"], ["--task", "not-a-task"]):
+        for args in (["--task"], ["--task", "42"], ["--task", "not-a-task"]):
             with patch("qbox.cli.os.execvpe") as execute, contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(cli.main(args), 2)
                 execute.assert_not_called()
@@ -188,7 +190,8 @@ class CliRegistryTests(unittest.TestCase):
                 ("39", "39", "phonon with spaces.freq.gp"),
                 ("plot-phonons", "39", "phonon with spaces.freq.gp"),
                 ("40", "40", "silicon with spaces.scf.in"),
-                ("phonons", "40", "silicon with spaces.scf.in")):
+                ("phonons", "40", "silicon with spaces.scf.in"),
+                ("fatband", "41", "silicon.scf.in")):
             with patch.dict(os.environ, {}, clear=True), patch("qbox.cli.os.execvpe") as execute:
                 self.assertEqual(cli.main(["--task", selector, source]), 0)
                 _, arguments, env = execute.call_args.args
@@ -196,6 +199,24 @@ class CliRegistryTests(unittest.TestCase):
             self.assertNotIn(selector, arguments[2:])
             self.assertEqual(env["QBOX_TASK_ID"], task_id)
             self.assertEqual(env["QBOX_PYTHON"], sys.executable)
+
+    def test_fatband_soc_options_cross_exec_boundary(self):
+        cli = importlib.import_module("qbox.cli")
+        for mode in ("off", "on", "both"):
+            args = ["--task", "41", "sample.cif", "--soc", mode, "--np", "2"]
+            if mode != "off":
+                args.extend(["--soc-pseudo-dir", "/path with spaces/upf"])
+            with patch.dict(os.environ, {}, clear=True), patch("qbox.cli.os.execvpe") as execute:
+                self.assertEqual(cli.main(args), 0)
+                _, arguments, env = execute.call_args.args
+            self.assertEqual(arguments[2:], ["sample.cif"])
+            self.assertEqual(env["QBOX_FATBAND_SOC"], mode)
+            if mode != "off":
+                self.assertEqual(env["QBOX_SOC_PSEUDO_DIR"], "/path with spaces/upf")
+        for args in (["--plot-only", "run", "--soc", "both"], ["--soc", "invalid"],
+                     ["--soc", "off", "--soc-pseudo-dir", "folder"]):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                cli.main(["--task", "fatband", *args])
 
     def test_shared_root_keeps_configured_interpreter_default(self):
         cli = importlib.import_module("qbox.cli")
@@ -243,7 +264,7 @@ class CliRegistryTests(unittest.TestCase):
         with patch.dict(os.environ, environment, clear=True), runtime[0], runtime[1], runtime[2], \
                 contextlib.redirect_stdout(output):
             self.assertEqual(cli.main(["--version"]), 0)
-        self.assertEqual(output.getvalue(), "qbox 0.1.0\n")
+        self.assertEqual(output.getvalue(), "qbox 0.1.3\n")
 
     def test_offline_rejects_marker_that_does_not_match_manifest(self):
         cli = importlib.import_module("qbox.cli")

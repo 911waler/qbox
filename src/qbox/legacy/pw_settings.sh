@@ -16,12 +16,57 @@ function pseudo_file_by_lib (){
 	local lib="$1"
 	local idx="$2"
 	if [ "$lib" == "SSSP" ]; then
-		echo "${SSSPlib[$idx]}"
+		echo "${SSSPlib[$idx]-}"
 	elif [ "$lib" == "PD04" ]; then
-		echo "${PD04lib[$idx]}"
+		echo "${PD04lib[$idx]-}"
 	elif [ "$lib" == "SG15" ]; then
-		echo "${SG15lib[$idx]}"
+		echo "${SG15lib[$idx]-}"
 	fi
+}
+
+# Validate the complete selection before exposing any rows to PW/MD writers.
+# Species labels (e.g. Fe1/Fe2) retain their identity while sharing an element.
+function qe_validate_selected_species (){
+	local library="$1" ppdir symbol element index ppfile i j
+	local -a indices=() masses=() pseudos=() validation_args=()
+	QE_VALIDATED_SPECIES_INDEX=()
+	QE_VALIDATED_SPECIES_MASS=()
+	QE_VALIDATED_SPECIES_PSEUDO=()
+	ppdir="$(pseudo_dir_by_lib "$library")"
+	if [ -z "$ppdir" ] || ! [[ "${ntyp:-}" =~ ^[1-9][0-9]*$ ]]; then
+		echo " 错误：invalid species count or pseudopotential library: $library" >&2
+		return 1
+	fi
+	for ((i=1; i<=ntyp; i++)); do
+		symbol="${atmtype[$i]-}"
+		index=''
+		element=''
+		if [[ "$symbol" =~ ^([A-Z][a-z]?)([0-9_][A-Za-z0-9_]*)?$ ]]; then
+			element="${BASH_REMATCH[1]}"
+			for j in "${!atm[@]}"; do
+				if [ "$element" = "${atm[$j]}" ]; then index="$j"; break; fi
+			done
+		fi
+		if [ -z "$index" ]; then
+			echo " 错误：unknown element in species $i: $symbol" >&2
+			return 1
+		fi
+		ppfile="$(pseudo_file_by_lib "$library" "$index")"
+		if [ -z "$ppfile" ]; then
+			echo " 错误：no selected pseudopotential for species $symbol in $library" >&2
+			return 1
+		fi
+		indices[$i]="$index"
+		masses[$i]="${atmmass[$index]-}"
+		pseudos[$i]="$ppfile"
+		validation_args+=("$symbol" "$element" "${masses[$i]}" "$ppdir/$ppfile")
+	done
+	qbox_python -m qbox.io.species_validation "${validation_args[@]}" || return 1
+	for ((i=1; i<=ntyp; i++)); do
+		QE_VALIDATED_SPECIES_INDEX[$i]="${indices[$i]}"
+		QE_VALIDATED_SPECIES_MASS[$i]="${masses[$i]}"
+		QE_VALIDATED_SPECIES_PSEUDO[$i]="${pseudos[$i]}"
+	done
 }
 
 function read_upf_cutoffs (){

@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# Keep the original project as the working directory for relative pseudo_dir.
+function qe_fatband_output_success (){
+    qe_output_success "$1" && ! grep -Eq 'convergence NOT achieved|eigenvalues not converged' "$1"
+}
+
+function run_qe_fatband_calculation (){
+    local source_file="${fname1:-}" calc_prefix directory structure scf_input
+    local pdos="${QBOX_FATBAND_PDOS:-0}" soc="${QBOX_FATBAND_SOC:-}" interactive=0 choice
+    local processes="${QBOX_FATBAND_NP:-}"
+    local bands_input="${QBOX_FATBAND_BANDS:-}" candidate
+
+    if [ -z "$source_file" ]; then
+        echo ' 请输入 SCF 输入文件或 CIF 文件名。'
+        IFS= read -r source_file || return 1
+    fi
+    [ -f "$source_file" ] || { echo " 错误：找不到输入文件 $source_file" >&2; return 1; }
+    calc_prefix="$(qe_calc_prefix_from_path "$source_file")" || return 1
+    qe_validate_calc_prefix "$calc_prefix" || return 1
+    if [ -z "$bands_input" ]; then
+        for candidate in "BAND/$calc_prefix.bands.in" "BAND/$calc_prefix.band.in" \
+                         "$calc_prefix.bands.in" "$calc_prefix.band.in"; do
+            if [ -f "$candidate" ]; then
+                bands_input="$candidate"
+                break
+            fi
+        done
+    fi
+    qbox_python -c 'import numpy, matplotlib' || {
+        echo ' 错误：请将 QBOX_PYTHON 指向安装了 numpy 和 matplotlib 的 Python。' >&2
+        return 1
+    }
+    qe_ensure_runtime_for mpirun pw.x projwfc.x || return 1
+    if [ -z "${QBOX_TASK_ID:-}" ] || [ -z "$processes" ]; then
+        interactive=1
+    fi
+    if [ -z "$soc" ] && [ "$interactive" = 1 ]; then
+        echo ' 请选择自旋轨道耦合（SOC）计算模式'
+        echo '  1) 不开启 SOC'
+        echo '  2) 开启 SOC'
+        echo '  3) 关闭和开启 SOC 都计算，自动绘制 Fatband 与 PDOS 组合对比图'
+        qe_read_choice choice '1 2 3' ' 请输入 1、2 或 3。' || return 1
+        case "$choice" in
+            1) soc=off ;;
+            2) soc=on ;;
+            3) soc=both ;;
+        esac
+    fi
+    if [ -z "$processes" ]; then
+        qe_report_compute_resources
+        processes="$(qe_prompt_positive_int_default ' 请输入 pw.x 和 projwfc.x 的 MPI 进程数 [回车 1]。' 1)" || return 1
+    fi
+    [[ "$processes" =~ ^[1-9][0-9]*$ ]] || return 1
+
+    if [ "$soc" = both ]; then
+        pdos=1
+    elif [ "$interactive" = 1 ] && [ "$pdos" = 0 ]; then
+        echo ' 同时计算均匀网格 PDOS 并绘制组合图？1) 否  2) 是'
+        qe_read_choice pdos '1 2' ' 请输入 1 或 2。' || return 1
+        pdos=$((pdos - 1))
+    fi
+
+    mkdir -p FATBAND || return 1
+    directory="FATBAND/$calc_prefix"
+    if ! mkdir -- "$directory" 2>/dev/null; then
+        directory="$(mktemp -d -- "$directory.XXXXXXXX")" || return 1
+    fi
+    echo " Fatband 工作目录：$directory"
+    scf_input="$source_file"
+    if [[ "${source_file,,}" == *.cif ]]; then
+        structure="$(readlink -f -- "$source_file")" || return 1
+        (cd "$directory" && QE_GENERATE_PWIN_COMPACT=1 \
+            qe_generate_pwin_for_task "$calc_prefix" energy "$calc_prefix.scf.in" "$structure") || return 1
+        scf_input="$directory/$calc_prefix.scf.in"
+    fi
+    qbox_python -m qbox.io.fatband prepare "$directory" "$scf_input" "$bands_input" "$pdos" \
+        "${soc:-input}" "${QBOX_SOC_PSEUDO_DIR:-}" "$interactive" || return 1
+    if [ "$soc" = both ]; then
+        echo ' 第一组：不开启 SOC'
+        qe_fatband_branch "$directory/noSOC" "$processes" || return $?
+        echo ' 第二组：开启 SOC'
+        qe_fatband_branch "$directory/SOC" "$processes" "$directory/noSOC" || return $?
+    else
+        qe_fatband_branch "$directory" "$processes" || return $?
+    fi
+    qbox_python -m qbox.postprocess.fatband "$directory" "${QBOX_FATBAND_PROJECT:-}"
+}
+
+function qe_fatband_branch (){
+    local directory="$1" processes="$2" stage executable stage_status stage_rc
+    local stages=(scf bands projwfc)
+    if [ -f "$directory/mesh.in" ]; then
+        stages=(scf mesh mesh_proj bands projwfc)
+    fi
+    for stage in "${stages[@]}"; do
+        executable=pw.x
+        if [ "$stage" = projwfc ] || [ "$stage" = mesh_proj ]; then
+            executable=projwfc.x
+        fi
+        echo " 开始 $stage 计算，MPI 进程数 $processes。"
+        qe_run_stage stage_status . "$directory/$stage.out" qe_fatband_output_success "$directory/$stage.out" -- \
+            mpirun -np "$processes" "$executable" -in "$directory/$stage.in" || {
+            stage_rc=$?
+            echo " 错误：$stage 失败，请检查 $directory/$stage.out" >&2
+            return "$stage_rc"
+        }
+        if [ "$stage" = scf ]; then
+            qbox_python -m qbox.io.fatband nbnd "$directory" "${@:3}" || return 1
+        elif [ "$stage" = mesh_proj ]; then
+            qbox_python -m qbox.io.fatband save-mesh "$directory" || return 1
+        fi
+    done
+}

@@ -1,0 +1,31 @@
+&control
+ calculation= 'scf'
+ prefix= 'structure'
+ pseudo_dir= './'
+/
+&system
+ ibrav= 0
+ nat=     8
+ ntyp=    2
+ ecutwfc= 44.0
+/
+&electrons
+/
+CELL_PARAMETERS angstrom
+    3.07569415    0.00000000    0.00000000
+   -1.53784707    2.66362927    0.00000000
+    0.00000000    0.00000000   10.07064648
+ATOMIC_SPECIES
+Si  28.0855  Pseudopotential_file
+C   12.0107  Pseudopotential_file
+ATOMIC_POSITIONS angstrom
+Si    0.000000    0.000000    1.892218
+Si   -0.000000    1.775753    4.409352
+C     0.000000    0.000000    0.004633
+C    -0.000000    1.775753    2.515674
+Si    3.075694    0.000000    6.927541
+Si    1.537847    0.887876    9.444675
+C    -1.537847    2.663629    5.039956
+C     1.537847    0.887876    7.550997
+K_POINTS automatic
+3 3 3 0 0 0

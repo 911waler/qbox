@@ -8,47 +8,7 @@ import sys
 
 import numpy as np
 
-
-def _numbers(line):
-    try:
-        values = [float(value.replace('D', 'e').replace('d', 'e')) for value in line.split()]
-    except ValueError:
-        raise ValueError(f'频率文件含非法数值：{line}') from None
-    if not all(np.isfinite(values)):
-        raise ValueError('频率文件含非有限数值。')
-    return values
-
-
-def read_frequencies(text):
-    """Read the documented &plot header and q/vector frequency blocks."""
-    header = re.search(r'&plot\b(.*?)/', text, re.S | re.I)
-    if header is None:
-        raise ValueError('频率文件缺少 &plot nbnd=..., nks=... / 头部。')
-    counts = dict((key.lower(), int(value)) for key, value in
-                  re.findall(r'\b(nbnd|nks)\s*=\s*(\d+)', header[1], re.I))
-    branches, count = counts.get('nbnd', 0), counts.get('nks', 0)
-    if branches < 1 or count < 1:
-        raise ValueError('频率文件 nbnd 和 nks 必须为正整数。')
-    lines = [line.strip() for line in text[header.end():].splitlines() if line.strip()]
-    cursor, points, modes = 0, [], []
-    for index in range(count):
-        if cursor >= len(lines):
-            raise ValueError(f'频率文件不足 {count} 个 q 点，缺少第 {index + 1} 点。')
-        point = _numbers(lines[cursor])
-        cursor += 1
-        if len(point) not in (3, 4):
-            raise ValueError(f'第 {index + 1} 个 q 点需要三个坐标及可选的权重。')
-        values = []
-        while len(values) < branches and cursor < len(lines):
-            values.extend(_numbers(lines[cursor]))
-            cursor += 1
-        if len(values) != branches:
-            raise ValueError(f'第 {index + 1} 个 q 点的频率数与 nbnd={branches} 不符。')
-        points.append(point[:3])
-        modes.append(values)
-    if cursor != len(lines):
-        raise ValueError('频率文件含超出 nks/nbnd 声明的数据。')
-    return np.asarray(points), np.asarray(modes)
+from qbox.io.matdyn import read_frequencies
 
 
 def _label(value):

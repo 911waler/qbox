@@ -77,16 +77,17 @@ EOF
 
 function qe_cluster_generate_velocities (){
     local temp_dir="$1" symbols_file="$1/symbols" masses_file="$1/masses" sym
-    local mass total_mass_amu vx vy vz e_ha total_mass_me dir_norm
+    local mass element total_mass_amu vx vy vz e_ha total_mass_me dir_norm
 
     echo
     echo ' 正在解析团簇/分子的原子符号....'
 
-    qe_cluster_parse_cif_symbols > "$symbols_file"
-    if [ ! -s "$symbols_file" ]; then
-        echo ' 直接解析 CIF 失败，正在尝试使用 Multiwfn 解析....'
-        qe_cluster_parse_multiwfn_symbols "$temp_dir" >"$symbols_file"
-    fi
+    qe_prepare_structure_context "$fname1" || return 1
+    local atom_line
+    for atom_line in "${QE_STRUCT_ATOM_LINES[@]}"; do
+        printf '%s\n' "${atom_line%%$'\t'*}"
+    done > "$symbols_file"
+    qe_release_structure_context || return 1
 
     if [ ! -s "$symbols_file" ]; then
         echo
@@ -96,7 +97,11 @@ function qe_cluster_generate_velocities (){
 
     : > "$masses_file" || return 1
     while IFS= read -r sym; do
-        mass="$(qe_element_mass_from_symbol "$sym")"
+        element=''
+        if [[ "$sym" =~ ^([A-Z][a-z]?)([0-9_][A-Za-z0-9_]*)?$ ]]; then
+            element="${BASH_REMATCH[1]}"
+        fi
+        mass="$(qe_element_mass_from_symbol "$element")"
         if [ -z "$mass" ] || [[ ! "$mass" =~ ^[+]?[0-9]+([.][0-9]+)?$ ]]; then
             echo
             echo " 错误：脚本中未定义元素 '$sym' 的原子质量。"
@@ -134,7 +139,8 @@ function qe_cluster_generate_velocities (){
     {
         echo 'ATOMIC_VELOCITIES a.u.'
         awk -v vx="$vx" -v vy="$vy" -v vz="$vz" '{printf("%-4s %15.9f %15.9f %15.9f\n", $1, vx, vy, vz)}' "$symbols_file"
-    } > ATOMICs_VELOCITIES
+    } > "$temp_dir/ATOMICs_VELOCITIES" || return 1
+    qbox_postprocess_install_output "$temp_dir/ATOMICs_VELOCITIES" ATOMICs_VELOCITIES || return 1
 
     echo
     echo " 总动能：${cv_energy} eV"
@@ -152,11 +158,11 @@ local cluster_velocity_status=0
 if [ -z "$fname1" ]; then
     echo
     echo ' 请输入团簇/分子的 CIF 文件，例如 CHF3.cif。'
-    read fname1
+    read -r fname1 || return 1
     while [ -z "$fname1" ]; do
         echo
         echo ' 请输入团簇/分子的 CIF 文件，例如 CHF3.cif。'
-        read fname1
+        read -r fname1 || return 1
     done
     qe_set_input_path "$fname1" || return 1
 fi
@@ -178,14 +184,9 @@ cv_direction='0 0 -1'
 
 
 
-cluster_velocities_choice=("0" "1" "2" "3")
 while true; do
     qe_cluster_menu
-    read cluster_velocities_arg
-    while ! echo "${cluster_velocities_choice[@]}" | grep -wq "$cluster_velocities_arg"; do
-        echo "请输入有效的功能编号..."
-        read cluster_velocities_arg
-    done
+    qe_read_choice cluster_velocities_arg '0 1 2 3' '请输入有效的功能编号...' || return 1
 
     case $cluster_velocities_arg in
         "0") qe_with_temp_dir qe_cluster_generate_velocities "$PWD" cluster-velocities
@@ -193,7 +194,7 @@ while true; do
             break;;
         "1")
             echo ' 请输入总动能，单位 eV，例如 200'
-            read input_energy
+            read -r input_energy || return 1
             if echo "$input_energy" | awk '{exit !($1>0)}'; then
                 cv_energy="$input_energy"
             else
@@ -202,7 +203,7 @@ while true; do
             ;;
         "2")
             echo ' 请输入速度方向 x y z，例如 0 0 -1'
-            read input_direction
+            read -r input_direction || return 1
             if echo "$input_direction" | awk 'NF==3{exit !((($1+0)^2+($2+0)^2+($3+0)^2)>0)} NF!=3{exit 1}'; then
                 cv_direction="$input_direction"
             else
@@ -214,4 +215,3 @@ while true; do
 done
 return "$cluster_velocity_status"
 }
-

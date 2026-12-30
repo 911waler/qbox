@@ -1,0 +1,56 @@
+
+     Program BANDS v.7.5 starts on 12Nov2026 at 11: 8:36 
+
+     This program is part of the open-source Quantum ESPRESSO suite
+     for quantum simulation of materials; please cite
+         "P. Giannozzi et al., J. Phys.:Condens. Matter 21 395502 (2009);
+         "P. Giannozzi et al., J. Phys.:Condens. Matter 29 465901 (2017);
+         "P. Giannozzi et al., J. Chem. Phys. 152 154105 (2020);
+          URL http://www.quantum-espresso.org", 
+     in publications or presentations arising from this work. More details at
+     http://www.quantum-espresso.org/quote
+
+     Parallel version (MPI), running on     2 processors
+
+     MPI processes distributed on     1 nodes
+     R & G space division:  proc/nbgrp/npool/nimage =       2
+     253782 MiB available memory on the printing compute node when the environment starts
+ 
+
+     Reading xml data from directory:
+
+     ./tmp/same-cif-audit.save/
+
+     IMPORTANT: XC functional enforced from input :
+     Exchange-correlation= PBE
+                           (   1   4   3   4   0   0   0)
+     Any further DFT definition will be discarded
+     Please, verify this is what you really want
+
+ 
+     Parallelization info
+     --------------------
+     sticks:   dense  smooth     PW     G-vecs:    dense   smooth      PW
+     Min         279     279     75                 8753     8753    1147
+     Max         280     280     76                 8760     8760    1150
+     Sum         559     559    151                17513    17513    2297
+ 
+     Using Slab Decomposition
+ 
+
+     Check: negative core charge=   -0.000381
+     Reading collected, re-writing distributed wavefunctions
+     high-symmetry point:  0.0000 0.0000 0.0000   x coordinate   0.0000
+     high-symmetry point:  0.1000 0.0577 0.0000   x coordinate   0.1155
+
+     Plottable bands (eV) written to file bands.dat.gnu
+     Bands written to file bands.dat
+ 
+     BANDS        :      0.22s CPU      0.28s WALL
+
+ 
+   This run was terminated on:  11: 8:37  12Nov2026            
+
+=------------------------------------------------------------------------------=
+   JOB DONE.
+=------------------------------------------------------------------------------=

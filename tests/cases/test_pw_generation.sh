@@ -62,6 +62,15 @@ prepare_pw_generation_state() {
     # Keep the characterization independent of installed pseudo files while
     # preserving the normal H/O, nonmagnetic defaults.
     pseudo_dir_by_lib() { printf '%s\n' '/mock/SSSP'; }
+    # These formatting goldens intentionally use an unavailable /mock path.
+    # Exercise real species/pseudo rejection in test_species_ldos_identity.sh;
+    # here provide the validated writer rows for the fixed H/O fixture only.
+    qe_validate_selected_species() {
+        [ "$1" = SSSP ] && [ "${atmtype[1]}" = H ] && [ "${atmtype[2]}" = O ] || return 1
+        QE_VALIDATED_SPECIES_INDEX=([1]=1 [2]=8)
+        QE_VALIDATED_SPECIES_MASS=([1]="${atmmass[1]}" [2]="${atmmass[8]}")
+        QE_VALIDATED_SPECIES_PSEUDO=([1]="${SSSPlib[1]}" [2]="${SSSPlib[8]}")
+    }
     default_cutoffs_from_pseudos() { printf '%s\n' '35 400'; }
     qe_estimate_nelec_from_current_pwin_context() { printf '%s\n' '10'; }
 }
@@ -153,47 +162,64 @@ test_pw_writer_interfaces_are_top_level() {
     done
 }
 
-test_magnetic_comparison_and_lsda_behavior_are_source_locked() {
-    local body
-    body="$(declare -f qe_write_pw_system)"
-    assert_contains "$body" '[[ "${magarr[$i]}" > "0" ]]' \
-        'PW system writer changed its magnetic comparison' || return 1
-    assert_not_contains "$body" 'local lsda' \
-        'PW system writer introduced a local lsda declaration' || return 1
-    assert_not_contains "$body" 'lsda=""' \
-        'PW system writer initializes lsda with an empty value' || return 1
-    assert_not_contains "$body" "lsda=''" \
-        'PW system writer initializes lsda with an empty value' || return 1
-    assert_contains "$body" 'lsda=on' \
-        'PW system writer no longer enables spin polarization' || return 1
-    assert_contains "$body" 'if [ "$lsda" == "on" ]; then' \
-        'PW system writer no longer checks lsda state' || return 1
-    assert_contains "$body" 'starting_magnetization(%s)' \
-        'PW system writer no longer emits per-type magnetization'
+test_magnetization_is_numeric_and_does_not_leak() {
+    local sandbox locale left right spin body
+    sandbox="$(new_sandbox)" || return 1
+    prepare_pw_generation_state "$sandbox" || return 1
+    qe_task_profile energy || return 1
+    pwin_ecutwfc=35 pwin_ecutrho=400
+    lsda=''
+    for locale in C C.utf8 zh_CN.utf8; do
+        locale -a | grep -Fxq "$locale" || continue
+        while IFS='|' read -r left right spin; do
+            magarr[1]="$left" magarr[2]="$right"
+            : > "$sandbox/system.in"
+            LC_ALL="$locale" qe_write_pw_system "$sandbox/system.in" || return 1
+            body="$(cat "$sandbox/system.in")"
+            if [ "$spin" = 2 ]; then
+                assert_contains "$body" 'nspin           = 2' "missing spin for $left/$right under $locale" || return 1
+                assert_contains "$body" "starting_magnetization(1) = $left" || return 1
+                assert_contains "$body" "starting_magnetization(2) = $right" || return 1
+            else
+                assert_not_contains "$body" 'nspin' "stale spin for signed zero under $locale" || return 1
+                assert_not_contains "$body" 'starting_magnetization' || return 1
+            fi
+        done <<'MAGNETIZATIONS'
+-0.5|0|2
++0.5|0|2
+-0.5|+0.5|2
+-0|+0.0|1
+0|0|1
+MAGNETIZATIONS
+    done
 }
 
-test_element_range_and_ambient_atmindex_are_source_locked() {
-    local body source
-    body="$(declare -f qe_write_pw_structure)"
-    source="$(declare -f qe_write_pw_structure)"
-    assert_contains "$source" 'for ((j=1; j<=86; j++))' \
-        'PW element lookup range changed' || return 1
-    assert_contains "$source" 'if [ "${atmtype[$i]}" == "${atm[$j]}" ]; then' \
-        'PW element lookup no longer matches symbols' || return 1
-    assert_contains "$source" 'atmindex=$j' \
-        'PW element lookup no longer records the matched index' || return 1
-    assert_contains "$source" 'atmmass[$atmindex]' \
-        'PW structure writer no longer uses the matched atomic mass' || return 1
-    assert_contains "$source" 'pseudo_file_by_lib "$pseudolib" "$atmindex"' \
-        'PW structure writer no longer uses the matched pseudopotential' || return 1
-    assert_not_contains "$source" 'atmindex='"''" \
-        'PW structure writer resets ambient atmindex' || return 1
-    assert_not_contains "$body" 'atmindex=""' \
-        'PW structure writer clears ambient atmindex' || return 1
-    assert_not_contains "$body" "atmindex=''" \
-        'PW structure writer clears ambient atmindex' || return 1
-    assert_not_contains "$body" 'atmindex=0' \
-        'PW structure writer resets ambient atmindex'
+test_unknown_functional_preserves_output() {
+    local sandbox
+    sandbox="$(new_sandbox)" || return 1
+    (
+        cd "$sandbox" || exit 1
+        prepare_pw_generation_state "$sandbox" || exit 1
+        rtask=energy func=PBEsol
+        printf 'valid old input\n' > water.scf.in
+        cp water.scf.in expected
+        if qe_generate_pw_input >generation.log 2>&1; then
+            fail 'unsupported functional was accepted'; exit 1
+        fi
+        assert_file_equals expected water.scf.in
+    )
+}
+
+test_structure_writer_uses_validated_rows_without_ambient_index() {
+    local sandbox rows
+    sandbox="$(new_sandbox)" || return 1
+    prepare_pw_generation_state "$sandbox" || return 1
+    qe_validate_selected_species SSSP || return 1
+    atmindex=86
+    qe_write_pw_structure "$sandbox/structure.in" || return 1
+    rows="$(awk '/ATOMIC_SPECIES/{species=1;next} /ATOMIC_POSITIONS/{species=0} species && NF {print $1, $2, $3}' "$sandbox/structure.in")"
+    assert_eq $'H 1.008 H.UPF\nO 15.999 O.UPF' "$rows" || return 1
+    assert_eq 86 "$atmindex" 'structure writer changed ambient element lookup state'
 }
 
 test_writer_bodies_do_not_reinterpret_rtask() {
@@ -258,9 +284,10 @@ test_pw_generation_without_symlink_support() {
 run_test 'SCF generation works without symbolic-link support' test_pw_generation_without_symlink_support
 run_test 'task profile sets every field' test_task_profile_sets_every_field
 run_test 'task profile clears stale fields and rejects unknown' test_task_profile_clears_stale_fields_and_rejects_unknown
+run_test 'unsupported functional preserves old input' test_unknown_functional_preserves_output
 run_test 'PW writer interfaces are top-level' test_pw_writer_interfaces_are_top_level
-run_test 'magnetic comparison and lsda behavior stay source-locked' test_magnetic_comparison_and_lsda_behavior_are_source_locked
-run_test 'element range and ambient atmindex stay source-locked' test_element_range_and_ambient_atmindex_are_source_locked
+run_test 'magnetization is numeric and does not leak between generations' test_magnetization_is_numeric_and_does_not_leak
+run_test 'structure writer uses validated rows without ambient index' test_structure_writer_uses_validated_rows_without_ambient_index
 run_test 'PW writers do not reinterpret rtask' test_writer_bodies_do_not_reinterpret_rtask
 run_test 'PW generation matches expected goldens' test_pw_generation_goldens
 finish_tests

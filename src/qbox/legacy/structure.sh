@@ -250,44 +250,7 @@ function qbox_convert_md_to_xyz (){
     [ -r "$md_output" ] && [ -f "$md_output" ] && [ -n "$xyz_output" ] || return 2
     qbox_postprocess_stage_dir "$xyz_output" xyz stage_dir || return $?
     staged_output="$stage_dir/trajectory.xyz"
-    awk -v xyzout="$staged_output" '
-        function unit_from_header(header) {
-            header=tolower(header)
-            if (index(header, "angstrom")) return "angstrom"
-            if (index(header, "crystal")) return "crystal"
-            if (index(header, "bohr")) return "bohr"
-            if (index(header, "alat")) return "alat"
-            return "unknown"
-        }
-        /number of atoms\/cell/ {nat=$NF; next}
-        /Entering Dynamics:[[:space:]]+iteration[[:space:]]*=/ {
-            step=$NF
-            if (getline > 0 && $0 ~ /time[[:space:]]*=/) time=$3
-            next
-        }
-        tolower($0) ~ /^[[:space:]]*atomic_positions/ {
-            unit=unit_from_header($0)
-            count=0
-            valid=(nat ~ /^[1-9][0-9]*$/)
-            delete atom
-            while (valid && count < nat && (getline row) > 0) {
-                if (row !~ /[^[:space:]]/) continue
-                n=split(row, fields)
-                if (n < 4 || fields[2] !~ /^[+-]?[0-9.]/ || fields[3] !~ /^[+-]?[0-9.]/ || fields[4] !~ /^[+-]?[0-9.]/) {valid=0; break}
-                count++
-                atom[count]=sprintf("%-2s %16.8f %16.8f %16.8f", fields[1], fields[2], fields[3], fields[4])
-            }
-            if (valid && count == nat) {
-                print nat >> xyzout
-                if (step != "") printf "Step %d, QE iteration = %s, time = %s ps, ATOMIC_POSITIONS unit = %s\n", frame, step, time, unit >> xyzout
-                else printf "Step %d, ATOMIC_POSITIONS unit = %s\n", frame, unit >> xyzout
-                for (i=1; i<=nat; i++) print atom[i] >> xyzout
-                frame++
-            }
-            next
-        }
-        END { close(xyzout); exit (frame > 0 ? 0 : 1) }
-    ' "$md_output"
+    qbox_python -m qbox.io.qe_trajectory "$md_output" "$staged_output"
     status=$?
     if [ "$status" -eq 0 ]; then
         qbox_postprocess_install_output "$staged_output" "$xyz_output"
@@ -1213,7 +1176,7 @@ function qbox_constraints_menu (){
 }
 function structure_format_convert (){
 	local mode="$1"
-	local in_ext out_ext label infile outfile
+	local in_ext out_ext label infile outfile stage_dir staged_output status=1 backend
 
 	if [ "$mode" == "cif2vasp" ]; then
 		in_ext="cif"
@@ -1233,13 +1196,13 @@ function structure_format_convert (){
 	if [ -z "$infile" ] || { [ -z "${QBOX_TASK_ID:-}" ] && { [ "$infile" == "37" ] || [ "$infile" == "38" ]; }; }; then
 		echo
 		echo " 请输入需要转换的 .${in_ext} 文件。"
-		read infile
+		read -r infile || return 1
 	fi
 
 	while [ -z "$infile" ]; do
 		echo
 		echo " 请输入需要转换的 .${in_ext} 文件。"
-		read infile
+		read -r infile || return 1
 	done
 
 	if [ ! -f "$infile" ]; then
@@ -1266,36 +1229,33 @@ function structure_format_convert (){
 	echo " 输入文件：$infile"
 	echo " 输出文件：$outfile"
 
-	if qbox_python -m qbox.io.convert_pymatgen "$mode" "$infile" "$outfile"
-	then
-		echo
-		echo " 转换完成：$outfile"
-		return 0
+	if [ "$mode" = cif2vasp ]; then
+		qbox_python -m qbox.io.cif_structure validate "$infile" || return 1
 	fi
-
-	echo
-	echo " pymatgen 转换失败，正在尝试使用 ASE 兜底转换...."
-
-	if qbox_python -m qbox.io.convert_ase "$infile" "$outfile"
-	then
-		echo
+	qbox_postprocess_stage_dir "$outfile" convert stage_dir || return $?
+	staged_output="$stage_dir/converted.$out_ext"
+	for backend in pymatgen ase basic; do
+		rm -f -- "$staged_output"
+		if [ "$backend" = ase ]; then
+			qbox_python -m qbox.io.convert_ase "$infile" "$staged_output"
+		else
+			qbox_python -m "qbox.io.convert_$backend" "$mode" "$infile" "$staged_output"
+		fi
+		status=$?
+		if [ "$status" -eq 0 ] && [ -s "$staged_output" ]; then
+			qbox_postprocess_install_output "$staged_output" "$outfile"
+			status=$?
+			break
+		fi
+		status=1
+	done
+	qbox_postprocess_remove_stage "$stage_dir" || { [ "$status" -ne 0 ] || status=$?; }
+	if [ "$status" -eq 0 ]; then
 		echo " 转换完成：$outfile"
-		return 0
+	else
+		echo " 错误：转换失败，原有输出文件已保留。" >&2
 	fi
-
-	echo
-	echo " ASE 转换失败，正在尝试内置结构转换...."
-
-	if qbox_python -m qbox.io.convert_basic "$mode" "$infile" "$outfile"
-	then
-		echo
-		echo " 转换完成：$outfile"
-		return 0
-	fi
-
-	echo
-	echo " 错误：转换失败。pymatgen、ASE 和内置结构转换均无法读取该文件。"
-	return 1
+	return "$status"
 }
 
 function qe_is_vasp_structure_file (){

@@ -96,6 +96,24 @@ function conver (){
 	qe_with_temp_dir qbox_conver_in_temp "$PWD" convergence "$qe_output" "$output_prefix"
 }
 
+function qbox_convergence_menu (){
+	while [ -z "${fname1-}" ]; do
+		echo ' 请输入 QE SCF/relax/vc-relax 输出文件名（可以是尚未结束的输出）。'
+		read -r fname1 || return 1
+	done
+	if [ ! -f "$fname1" ] || [ -L "$fname1" ]; then
+		echo " 错误：未找到可读取的普通输出文件 '$fname1'。" >&2
+		return 1
+	fi
+	qe_set_input_path "$fname1" || return 1
+	local status=0
+	conver || status=$?
+	if [ "$status" -ne 0 ]; then
+		echo " 错误：无法为 '$fname1' 生成收敛图；输出须含至少两个有效 total energy 记录，请检查上方诊断。" >&2
+	fi
+	return "$status"
+}
+
 function qbox_output_paths_are_equivalent (){
 	local first="$1" second="$2" first_dir second_dir first_path second_path
 	first_dir="$(cd -- "$(dirname -- "$first")" && pwd -P)" || return 1

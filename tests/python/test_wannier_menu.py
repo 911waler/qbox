@@ -531,7 +531,7 @@ end atoms_frac
         self.assertEqual(get_task(11).slug, 'wannier-input')
         self.assertEqual(get_task(12).handler, 'run_qe_scf_calculation')
         self.assertEqual(get_task(38).handler, 'qe_action_vasp_to_cif')
-        self.assertEqual([t.id for t in TASKS], list(range(41)))
+        self.assertEqual([t.id for t in TASKS], list(range(42)))
 
     def test_six_directions_precede_parameters_and_switch_replaces_tasks(self):
         menu = self.menu()

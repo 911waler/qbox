@@ -3,6 +3,7 @@
 
 function pwin (){
 	local pwin_gen_status pwin_context_status pwin_submenu_status
+	local -a magarr=()
 
 #check the input file
 if [ -z "$fname1" ]; then
@@ -112,7 +113,7 @@ else
     qe_release_structure_context_with_status 1
     return $?
   fi
-  while ! echo "${pwin_choice[@]}" | grep -wq "$pwin_arg"
+  while [[ ! "$pwin_arg" =~ ^[0-9]+$ ]] || [[ " ${pwin_choice[*]} " != *" $pwin_arg "* ]]
   do
     echo "请输入有效的功能编号..."
     if ! read -r pwin_arg; then
@@ -135,9 +136,9 @@ fi
 while [[ "$pwin_arg" != "14" ]]; do
 	case $pwin_arg in
 		"0")
-			echo ' 输入文件已在当前文件夹生成。'
 			qe_generate_pw_input
 			pwin_gen_status=$?
+			[ "$pwin_gen_status" -ne 0 ] || echo ' 输入文件已在当前文件夹生成。'
 			qe_release_structure_context_with_status "$pwin_gen_status"
 			return $?
 			;;
@@ -183,46 +184,28 @@ while [[ "$pwin_arg" != "14" ]]; do
 						qe_pwin_menu
 						break
 						;;
-					"*")
+					*) echo "请输入有效的功能编号..." >&2
 						;;
 				esac
 			done
 			;;
 		"3")
-			PS3=''
-			func_array=("PBE" "PBE0" "PBEsol" "HSE06" "pz")
-			select ifunc in "${func_array[@]}"; do
-			case $ifunc in
-				"PBE")
-					func='PBE'
-					qe_pwin_menu
-					break
-					;;
-				"PBE0")
-					func='PBE0'
-					qe_pwin_menu
-					break
-					;;
-				"PBEsol")
-					func='PBEsol'
-					qe_pwin_menu
-					break
-					;;
-				"HSE06")
-					func='HSE06'
-					qe_pwin_menu
-					break
-					;;
-				"pz")
-					func='pz'
-					qe_pwin_menu
-					break
-					;;
-				"*")
-					;;
-				esac
-			done
-			;;
+            echo ' 1) PBE'
+            echo ' 2) PBE0'
+            echo ' 4) HSE06'
+            echo ' 5) pz'
+            if ! qe_read_choice ifunc '1 2 4 5' ' 请输入有效编号 1、2、4 或 5；原选项 3 已移除。'; then
+                qe_release_structure_context_with_status 1
+                return $?
+            fi
+            case "$ifunc" in
+                1) func='PBE' ;;
+                2) func='PBE0' ;;
+                4) func='HSE06' ;;
+                5) func='pz' ;;
+            esac
+            qe_pwin_menu
+            ;;
 		"8")
 			echo ' K 点网格（例如 2,2,1；Gamma 单点输入 gamma）：'
 			if ! read -r value; then
@@ -272,7 +255,7 @@ while [[ "$pwin_arg" != "14" ]]; do
 						qe_pwin_menu
 						break
 						;;
-					"*")
+					*) echo "请输入有效的功能编号..." >&2
 						;;
 				esac
 			done
@@ -350,7 +333,7 @@ while [[ "$pwin_arg" != "14" ]]; do
 		qe_release_structure_context_with_status 1
 		return $?
 	fi
-	while ! echo "${pwin_choice[@]}" | grep -wq "$pwin_arg"
+	while [[ ! "$pwin_arg" =~ ^[0-9]+$ ]] || [[ " ${pwin_choice[*]} " != *" $pwin_arg "* ]]
 	do
 		echo "请输入有效的功能编号..."
 		if ! read -r pwin_arg; then
@@ -376,12 +359,7 @@ function qe_pwin_select_task (){
 	echo ' 4) relax'
 	echo ' 5) vc-relax'
 	echo ' 6) 返回'
-	if ! read -r pwin_task_choice; then return 1; fi
-	while ! echo "1 2 3 4 5 6" | grep -wq "$pwin_task_choice"
-	do
-		echo "请输入有效的功能编号..."
-		if ! read -r pwin_task_choice; then return 1; fi
-	done
+    qe_read_choice pwin_task_choice '1 2 3 4 5 6' ' 请输入有效的功能编号。' || return 1
 	case "$pwin_task_choice" in
 		1) rtask='energy' ;;
 		2) rtask='nscf' ;;
@@ -394,7 +372,7 @@ function qe_pwin_select_task (){
 }
 
 function qe_pwin_advanced_menu (){
-	local adv_choice idispcorr idipcorr iatmtype magval idftu inosym idiago value
+	local adv_choice idispcorr idipcorr iatmtype magval idftu inosym idiago value mag_type_choices
 	while true; do
 		echo
 		echo " 高级设置："
@@ -425,7 +403,7 @@ function qe_pwin_advanced_menu (){
 					"DFT-D2") dispcorr='DFT-D2'; break ;;
 					"DFT-D3") dispcorr='DFT-D3'; break ;;
 					"DFT-D3(BJ)") dispcorr='DFT-D3(BJ)'; break ;;
-					"*") ;;
+					*) echo "请输入有效的功能编号..." >&2 ;;
 					esac
 				done
 				;;
@@ -437,15 +415,17 @@ function qe_pwin_advanced_menu (){
 						"不使用") dipcorr='None'; break ;;
 						"saw-like potential") dipcorr='saw-like potential'; break ;;
 						"ESM-bc1 (推荐)") dipcorr='ESM-bc1 (recommend)'; break ;;
-						"*") ;;
+						*) echo "请输入有效的功能编号..." >&2 ;;
 					esac
 				done
 				;;
 			3)
 				echo ' 设置初始磁矩：'
+                mag_type_choices='q'
 				for ((i=1;i<="${#atmtype[@]}";i++))
 				do
 					magarr[$i]=0
+                    mag_type_choices+=" $i"
 					echo -e " 类型$i: "${atmtype[$i]}" \t磁矩:"${magarr[$i]}" \t原子数:"${Natmtype[$i]}""
 				done
 				echo
@@ -453,11 +433,8 @@ function qe_pwin_advanced_menu (){
 				echo ' * 如果要设置反铁磁态，需要将同类原子拆成两组，并分别设置为 -n 和 n。'
 				echo ' * 输入 "q" 退出。'
 				echo ' 请输入需要设置磁矩的原子类型编号：'
-				read -r iatmtype || return 1
-				while [ "$iatmtype" != "q" ]; do
-					if [[ "$iatmtype" > "${#atmtype[@]}" || "$iatmtype" =~ ^[a-z]+$ ]]; then
-						read -r iatmtype || return 1
-					fi
+                qe_read_choice iatmtype "$mag_type_choices" ' 请输入有效的原子类型编号，或 q 返回。' || return 1
+                while [ "$iatmtype" != "q" ]; do
 					echo ' 请输入磁矩，例如 0.5'
 					read -r magval || return 1
 					magarr[$iatmtype]=$magval
@@ -467,7 +444,7 @@ function qe_pwin_advanced_menu (){
 						echo -e " 类型$i: "${atmtype[$i]}" \t磁矩:"${magarr[$i]}" \t原子数:"${Natmtype[$i]}""
 					done
 					echo ' 请输入需要设置磁矩的原子类型编号：'
-					read -r iatmtype || return 1
+                    qe_read_choice iatmtype "$mag_type_choices" ' 请输入有效的原子类型编号，或 q 返回。' || return 1
 				done
 				;;
 			4)
@@ -479,7 +456,7 @@ function qe_pwin_advanced_menu (){
 						"不使用") dftu='No'; break ;;
 						"DFT+U") dftu='DFT+U'; echo ' 当前有效 U 参数为占位值，请手动修改输入文件。'; echo; break ;;
 						"DFT+U+V") dftu='DFT+U+V'; echo ' 当前 U 和 V 参数为占位值，请手动修改输入文件。'; echo; break ;;
-						"*") ;;
+						*) echo "请输入有效的功能编号..." >&2 ;;
 					esac
 				done
 				;;
@@ -490,7 +467,7 @@ function qe_pwin_advanced_menu (){
 					case $inosym in
 						"不开启 nosym"*) pwin_nosym='No'; break ;;
 						"开启 nosym"*) pwin_nosym='Yes'; break ;;
-						"*") ;;
+						*) echo "请输入有效的功能编号..." >&2 ;;
 					esac
 				done
 				;;
@@ -512,7 +489,7 @@ function qe_pwin_advanced_menu (){
 						select value in "${diagonalization_array[@]}"; do
 							case $value in
 								"david"|"cg") pwin_diagonalization="$value"; break ;;
-								"*") ;;
+								*) echo "请输入有效的功能编号..." >&2 ;;
 							esac
 						done
 						;;
@@ -570,7 +547,7 @@ function qe_pwin_advanced_menu (){
 								case $value in
 									"开启 .true."*) pwin_diago_full_acc='true'; break ;;
 									"关闭 .false."*) pwin_diago_full_acc='false'; break ;;
-									"*") ;;
+									*) echo "请输入有效的功能编号..." >&2 ;;
 								esac
 							done
 							;;
@@ -881,6 +858,27 @@ function qe_write_pw_control (){
 
 function qe_write_pw_system (){
 	local outfile="$1" pwin_nelec pwin_recommended_nbnd
+    local lsda='' magnetic_value i
+    local -a magnetic_values=()
+    case "$func" in
+        PBE|PBE0|HSE06|pz) ;;
+        *) echo " 错误：不支持的泛函：$func。请选择 PBE、PBE0、HSE06 或 pz。" >&2; return 1 ;;
+    esac
+    for ((i=1; i<=ntyp; i++)); do
+        magnetic_value="${magarr[$i]:-0}"
+        if ! LC_ALL=C awk -v value="$magnetic_value" 'BEGIN {
+            if (value !~ /^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([dDeE][+-]?[0-9]+)?$/) exit 1;
+            gsub(/[dD]/, "e", value);
+            if (tolower(sprintf("%g", value+0)) ~ /inf|nan/) exit 1;
+        }'; then
+            echo " 错误：第 $i 类原子的初始磁矩必须是有限数值。" >&2
+            return 1
+        fi
+        magnetic_values[$i]="$magnetic_value"
+        if LC_ALL=C awk -v value="$magnetic_value" 'BEGIN {gsub(/[dD]/, "e", value); exit ((value+0) == 0)}'; then
+            lsda=on
+        fi
+    done
 	echo ' &SYSTEM' >> "$outfile"
 	echo "   ibrav           = 0" >> "$outfile"
 	echo "   nat             = $natm" >> "$outfile"
@@ -924,20 +922,12 @@ function qe_write_pw_system (){
 
 	pwin_write_occupation_settings "$outfile"
 
-	# Preserve the lexical magnetic comparison and ambient lsda state.
-	for ((i=1;i<="${#atmtype[@]}";i++))
-	do
-		if [[ "${magarr[$i]}" > "0" ]]; then
-			lsda=on
-		fi
-	done
-	if [ "$lsda" == "on" ]; then
-		echo "   nspin           = 2" >> "$outfile"
-		for ((i=1;i<="${#atmtype[@]}";i++))
-		do
-			printf '   starting_magnetization(%s) = %s\n' "$i" "${magarr[$i]}" >> "$outfile"
-		done
-	fi
+    if [ "$lsda" = on ]; then
+        echo "   nspin           = 2" >> "$outfile"
+        for ((i=1; i<=ntyp; i++)); do
+            printf '   starting_magnetization(%s) = %s\n' "$i" "${magnetic_values[$i]}" >> "$outfile"
+        done
+    fi
 
 	if [ "$func" == "pz" ]; then
 		echo "   input_dft       = 'pz'" >> "$outfile"
@@ -1063,21 +1053,11 @@ function qe_write_pw_structure (){
 		printf '     %.9f    %.9f    %.9f\n' "$x" "$y" "$z" >> "$outfile"
 	done
 
-	# Preserve the H-Rn lookup range and ambient atmindex state.
 	echo " " >> "$outfile"
 	echo " ATOMIC_SPECIES" >> "$outfile"
-	for ((i=1;i<=$ntyp;i++))
-	do
-		for ((j=1;j<=86;j++))
-		do
-			if [ "${atmtype[$i]}" == "${atm[$j]}" ]; then
-				atmindex=$j
-			fi
-		done
-		ppfile=$(pseudo_file_by_lib "$pseudolib" "$atmindex")
-		echo -e "   "${atmtype[$i]}" \t"${atmmass[$atmindex]}" \t"${ppfile}"" >> "$outfile"
+	for ((i=1; i<=ntyp; i++)); do
+		echo -e "   ${atmtype[$i]} \t${QE_VALIDATED_SPECIES_MASS[$i]} \t${QE_VALIDATED_SPECIES_PSEUDO[$i]}" >> "$outfile"
 	done
-
 	echo " " >> "$outfile"
 	echo " ATOMIC_POSITIONS angstrom" >> "$outfile"
 	for ((i=1; i<=natm; i++)); do
@@ -1112,9 +1092,9 @@ function qe_write_pw_kpoints (){
 			return 1
 		}
 		if [ "$band_kpath_mode" == "spacing" ]; then
-			qe_embedded_find_path "$prefix.cif" --mode spacing --spacing "$band_kpath_spacing" > "$kpath_tmp" 2> "$kpath_err"
+			qe_embedded_find_path --qe-structure "$QE_STRUCT_TMP" --mode spacing --spacing "$band_kpath_spacing" > "$kpath_tmp" 2> "$kpath_err"
 		else
-			qe_embedded_find_path "$prefix.cif" --mode fixed --points "$band_kpath_points" > "$kpath_tmp" 2> "$kpath_err"
+			qe_embedded_find_path --qe-structure "$QE_STRUCT_TMP" --mode fixed --points "$band_kpath_points" > "$kpath_tmp" 2> "$kpath_err"
 		fi
 		kpath_status=$?
 		if [ "$kpath_status" -eq 0 ]; then
@@ -1124,7 +1104,7 @@ function qe_write_pw_kpoints (){
 			qe_cleanup_unregister "$kpath_err"
 			return 0
 		fi
-		echo " Error: failed to generate K_POINTS path from $prefix.cif." >&2
+		echo " Error: failed to generate K_POINTS path from $QE_STRUCT_TMP." >&2
 		cat "$kpath_err" >&2
 		rm -f "$kpath_tmp" "$kpath_err"
 		qe_cleanup_unregister "$kpath_tmp"
@@ -1222,6 +1202,7 @@ function qe_generate_pw_input (){
 	local output
 	qe_validate_calc_prefix "$prefix" || return 1
 	qe_task_profile "$rtask" || return 1
+	qe_validate_selected_species "$pseudolib" || return 1
 	output="$QE_TASK_OUTPUT"
 	qe_generate_in_staging pwin "$output" qe_generate_pw_input_unsafe
 }

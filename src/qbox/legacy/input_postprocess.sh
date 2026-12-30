@@ -64,7 +64,7 @@ select ihpin in "${hpin_array[@]}"; do
 			qe_request_main_menu
 			return 0
 			;;
-		"*")
+		*) echo "请输入有效的功能编号..." >&2
 			;;
 	esac
 done
@@ -116,7 +116,7 @@ function epsilonin (){
 		echo ' 10) 返回'
 		echo '========================================================================'
 		echo ' 请输入要修改/执行的编号。'
-		read choice
+		read -r choice || return 1
 		case "$choice" in
 			"0")
 				{
@@ -144,37 +144,37 @@ function epsilonin (){
 				;;
 			"1")
 				echo " 请输入计算文件前缀。直接回车使用：${calc_prefix}"
-				read value
+				read -r value || return 1
 				[ -n "$value" ] && calc_prefix="$value"
 				;;
 			"2")
 				echo " 请输入 outdir。直接回车使用：${outdir}"
-				read value
+				read -r value || return 1
 				[ -n "$value" ] && outdir="$value"
 				;;
 			"3")
 				echo ' 请选择 smeartype：1) gauss  2) lorentz'
-				read value
-				case "$value" in
-					2|lorentz|Lorentz) smeartype="lorentz" ;;
-					*) smeartype="gauss" ;;
-				esac
+                qe_read_choice value '1 2 gauss Gauss lorentz Lorentz' ' 请输入有效选项 1) gauss 或 2) lorentz。' || return 1
+                case "$value" in
+                    2|lorentz|Lorentz) smeartype="lorentz" ;;
+                    1|gauss|Gauss) smeartype="gauss" ;;
+                esac
 				;;
 			"4")
 				echo ' intersmear 控制带间跃迁展宽；越大谱越平滑但细节更少。常用 0.10-0.50 eV。'
 				echo " 请输入 intersmear，单位 eV。直接回车使用：${intersmear}"
-				read value
+				read -r value || return 1
 				if echo "$value" | awk '$1 ~ /^[-+]?[0-9]*\.?[0-9]+$/ && $1 >= 0 {exit 0} {exit 1}'; then intersmear="$value"; fi
 				;;
 			"5")
 				echo ' intrasmear 是带内展宽；半导体/绝缘体通常设 0.0，金属体系才需要考虑非零值。'
 				echo " 请输入 intrasmear，单位 eV。直接回车使用：${intrasmear}"
-				read value
+				read -r value || return 1
 				if echo "$value" | awk '$1 ~ /^[-+]?[0-9]*\.?[0-9]+$/ && $1 >= 0 {exit 0} {exit 1}'; then intrasmear="$value"; fi
 				;;
 			"6")
 				echo " 请输入 wmin wmax，单位 eV。直接回车使用：${wmin} ${wmax}"
-				read value
+				read -r value || return 1
 				if echo "$value" | awk 'NF==2 && $1 ~ /^[-+]?[0-9]*\.?[0-9]+$/ && $2 ~ /^[-+]?[0-9]*\.?[0-9]+$/ && $2>$1 {exit 0} {exit 1}'; then
 					wmin=`echo "$value" | awk '{print $1}'`
 					wmax=`echo "$value" | awk '{print $2}'`
@@ -183,13 +183,13 @@ function epsilonin (){
 			"7")
 				echo ' nw 是能量网格点数；越大输出分辨率越高。常用 1000-3000。'
 				echo " 请输入 nw。直接回车使用：${nw}"
-				read value
+				read -r value || return 1
 				if echo "$value" | awk '$1 ~ /^[0-9]+$/ && $1 > 0 {exit 0} {exit 1}'; then nw="$value"; fi
 				;;
 			"8")
 				echo ' nbndmax=0 表示不限制上限；吸收谱通常需要 NSCF 中设置足够大的 nbnd。'
 				echo " 请输入 nbndmin nbndmax。直接回车使用：${nbndmin} ${nbndmax}"
-				read value
+				read -r value || return 1
 				if echo "$value" | awk 'NF==2 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {exit 0} {exit 1}'; then
 					nbndmin=`echo "$value" | awk '{print $1}'`
 					nbndmax=`echo "$value" | awk '{print $2}'`
@@ -197,7 +197,7 @@ function epsilonin (){
 				;;
 			"9")
 				echo " 请输入 shift，单位 eV。直接回车使用：${shift}"
-				read value
+				read -r value || return 1
 				if echo "$value" | awk '$1 ~ /^[-+]?[0-9]*\.?[0-9]+$/ {exit 0} {exit 1}'; then shift="$value"; fi
 				;;
 			"10")
@@ -211,23 +211,26 @@ function epsilonin (){
 }
 
 #--------------------------------- Dos.x module----------------------------------------
+function qe_render_dos_input (){
+    local target="$1" mode="$2"
+    case "$mode" in tetrahedra|smearing) ;; *) return 1 ;; esac
+    echo ' &DOS'
+    echo "   prefix          = '${prefix}'"
+    echo "   outdir          = './tmp'"
+    echo "   bz_sum          = '$mode'"
+    if [ "$mode" = smearing ]; then
+        echo "   ngauss          = 0"
+        echo "   degauss         = 0.01"
+    fi
+    echo "   DeltaE          = 0.01"
+    echo "   Emin            = ${dos_default_emin}"
+    echo "   Emax            = ${dos_default_emax}"
+    echo "   fildos          = '${prefix}.dos'"
+    echo ' /'
+}
+
 function qe_write_dos_input (){
-	local mode="$1"
-	echo ' &DOS' >> dos.in
-	echo "   prefix          = '"${prefix}"'" >> dos.in
-	echo "   outdir          = './tmp'" >> dos.in
-	if [ "$mode" == "tetrahedra" ]; then
-		echo "   bz_sum          = 'tetrahedra'" >> dos.in
-	else
-		echo "   bz_sum          = 'smearing'" >> dos.in
-		echo "   ngauss          = 0" >> dos.in
-		echo "   degauss         = 0.01" >> dos.in
-	fi
-	echo "   DeltaE          = 0.01" >> dos.in
-	echo "   Emin            = ${dos_default_emin}" >> dos.in
-	echo "   Emax            = ${dos_default_emax}" >> dos.in
-	echo "   fildos          = '"${prefix}".dos'   " >> dos.in
-	echo ' /' >> dos.in
+    qe_atomic_rewrite dos.in qe_render_dos_input "$1"
 }
 
 function dosin (){
@@ -247,20 +250,21 @@ select idosin in "${dosin_array[@]}"; do
 	case $idosin in 
 		"非金属/有带隙掺杂体系")
 			qe_write_dos_input "tetrahedra"
-			break
+			return $?
 			;;
 		"金属/费米面穿过能带掺杂体系")
 			qe_write_dos_input "smearing"
-			break
+			return $?
 			;;
 		"返回")
 			qe_request_main_menu
 			return 0
 			;;
-		"*")
+		*) echo "请输入有效的功能编号..." >&2
 			;;
 	esac
 done
+return 1
 }
  
 #--------------------------------- Projwfc.x module----------------------------------------
@@ -365,6 +369,8 @@ function qe_generate_ldos_input (){
 	local gen_mode gen_dir scf_out outdir calc_prefix info_prefix fermi_energy xgrid ygrid zgrid
 	local axis axis_grid det_choices det_choice1 det_choice2 det_choice3 det width emin emax delta_label deltae
 	local choice value output_file info_file box_count calc_command reference_out run_note reference_search_dir display_reference_path plotboxes broadening_warning
+	local prefix_override='' identity_info='' identity_error=''
+	calc_prefix=''
 
 	if [ "`basename "$PWD"`" == "LDOS" ]; then
 		gen_mode="current"
@@ -409,6 +415,11 @@ function qe_generate_ldos_input (){
 
 		if [ -n "$reference_out" ] && [ -f "$reference_out" ]; then
 			read info_prefix fermi_energy xgrid ygrid zgrid <<< `qe_ldos_read_reference_info "$reference_out"`
+			[ "$info_prefix" != '-' ] || info_prefix=''
+			[ "$fermi_energy" != '-' ] || fermi_energy=''
+			[ "$xgrid" != '-' ] || xgrid=''
+			[ "$ygrid" != '-' ] || ygrid=''
+			[ "$zgrid" != '-' ] || zgrid=''
 			if grep -qi "Gaussian smearing, width (Ry)=" "$reference_out"; then
 				broadening_warning="yes"
 			else
@@ -423,18 +434,14 @@ function qe_generate_ldos_input (){
 			broadening_warning="no"
 		fi
 
-		if [ -z "$calc_prefix" ]; then
-			if [ -n "$fname1" ] && [ -f "$fname1" ]; then
-				calc_prefix="${fname1##*/}"
-				calc_prefix="${calc_prefix%.*}"
-			elif [ -n "$prefix" ] && [ "$prefix" != "$fname1" ]; then
-				calc_prefix="$prefix"
-			elif [ -n "$info_prefix" ]; then
-				calc_prefix="$info_prefix"
-			fi
-		fi
-		if [ -z "$calc_prefix" ] && [ -n "$info_prefix" ]; then
-			calc_prefix="$info_prefix"
+		# Keep errors visible while allowing menu option 2 to make an explicit
+		# choice before publication. Input/reference paths determine save identity.
+		if identity_info="$(qbox_python -m qbox.io.ldos_identity "${fname1:-}" "$reference_out" "${prefix:-}" "$prefix_override" "$gen_dir" 2>&1)"; then
+			IFS=$'\t' read -r calc_prefix outdir <<< "$identity_info"
+			identity_error=''
+		else
+			identity_error="$identity_info"
+			calc_prefix="$prefix_override"
 		fi
 
 		case "$axis" in
@@ -471,6 +478,7 @@ function qe_generate_ldos_input (){
 		echo " 0) 生成 ldos.in"
 		echo " 1) 生成位置：$([ "$gen_mode" == "ldosdir" ] && echo "LDOS/ldos.in" || echo "./ldos.in")"
 		echo " 2) 计算文件前缀：${calc_prefix:-未设置}"
+		[ -z "$identity_error" ] || echo " 错误：${identity_error}"
 		echo " 3) outdir：${outdir}"
 		echo " 4) LDOS 分层方向：${axis}"
 		echo " 5) det：${det:-未设置}"
@@ -481,20 +489,18 @@ function qe_generate_ldos_input (){
 		echo '========================================================================'
 		if echo "$QE_LDOS_AUTO_GENERATE_TIMEOUT" | awk '$1 ~ /^[0-9]+$/ && $1 > 0 {exit 0} {exit 1}'; then
 			echo " 请输入要修改/执行的编号。${QE_LDOS_AUTO_GENERATE_TIMEOUT} 秒内无输入将使用当前默认设置生成 ldos.in。"
-			if read -t "$QE_LDOS_AUTO_GENERATE_TIMEOUT" choice; then
-				:
-			else
-				echo
-				echo " 未检测到输入，使用当前默认设置生成 ldos.in。"
-				choice="0"
-			fi
+            QBOX_INPUT_MENU_TIMEOUT="$QE_LDOS_AUTO_GENERATE_TIMEOUT" qe_read_choice_with_timeout choice 0 || return 1
 			QE_LDOS_AUTO_GENERATE_TIMEOUT=""
 		else
 			echo ' 请输入要修改/执行的编号。'
-			read choice
+			read -r choice || return 1
 		fi
 		case "$choice" in
 			"0")
+				if [ -n "$identity_error" ]; then
+					echo " 错误：${identity_error}" >&2
+					continue
+				fi
 				if [ -z "$calc_prefix" ]; then
 					echo ' 错误：计算文件前缀未设置。'
 					continue
@@ -562,7 +568,7 @@ function qe_generate_ldos_input (){
 					echo " ldos.in 中 outdir 将使用：${outdir}"
 				fi
 				echo ' 按回车切换生成位置。'
-				read value
+				read -r value || return 1
 				if [ "$gen_mode" == "ldosdir" ]; then
 					gen_mode="current"
 				else
@@ -573,11 +579,13 @@ function qe_generate_ldos_input (){
 			"2")
 				echo
 				echo " 请输入计算文件前缀。直接回车使用：${calc_prefix:-${info_prefix}}"
-				read value
+				read -r value || return 1
 				if [ -n "$value" ]; then
 					calc_prefix="$value"
+					prefix_override="$value"
 				elif [ -z "$calc_prefix" ] && [ -n "$info_prefix" ]; then
 					calc_prefix="$info_prefix"
+					prefix_override="$info_prefix"
 				fi
 				;;
 			"3")
@@ -597,7 +605,7 @@ function qe_generate_ldos_input (){
 				fi
 				echo " 当前参考输出：${display_reference_path}"
 				echo ' 请选择 LDOS 分层方向：1) x  2) y  3) z'
-				read value
+				read -r value || return 1
 				case "$value" in
 					1|x|X) axis="x" ;;
 					2|y|Y) axis="y" ;;
@@ -637,7 +645,7 @@ function qe_generate_ldos_input (){
 					echo ' 未读取到 Fermi level，请确认 nscf.out、*nscf.out、scf.out 或 *scf.out 中包含 Fermi 信息。'
 				fi
 				echo " 请输入 Fermi 两侧能量宽度，单位 eV。直接回车使用：${width}"
-				read value
+				read -r value || return 1
 				if echo "$value" | awk '$1 ~ /^[-+]?[0-9]*\.?[0-9]+$/ && $1 > 0 {exit 0} {exit 1}'; then
 					width="$value"
 				elif [ -n "$value" ]; then
@@ -651,7 +659,7 @@ function qe_generate_ldos_input (){
 				echo '  1) 粗糙 0.02 eV，适合快速预览'
 				echo '  2) 中等 0.01 eV，平衡文件大小和分辨率'
 				echo '  3) 精细 0.005 eV，默认，适合最终出图或细节检查'
-				read value
+				read -r value || return 1
 				case "$value" in
 					1) delta_label="粗糙"; deltae="0.02" ;;
 					2) delta_label="中等"; deltae="0.01" ;;
@@ -667,7 +675,7 @@ function qe_generate_ldos_input (){
 				echo '  - 可以用 VESTA、XCrySDen 等软件打开，用 0.5 等值面检查 box 是否覆盖了预期空间区域'
 				echo " 当前设置：$([ "$plotboxes" == ".true." ] && echo "开启" || echo "关闭")"
 				echo ' 按回车切换是否输出 box 可视化文件。'
-				read value
+				read -r value || return 1
 				if [ "$plotboxes" == ".true." ]; then
 					plotboxes=".false."
 				else
@@ -684,53 +692,38 @@ function qe_generate_ldos_input (){
 	done
 }
 
+function qe_render_pdos_input (){
+    local target="$1" mode="$2"
+    case "$mode" in tetrahedra|smearing) ;; *) return 1 ;; esac
+    echo '&PROJWFC'
+    echo "   prefix          = '${prefix}'"
+    echo "   outdir          = './tmp'"
+    echo "   filpdos         = 'pdos.dat'"
+    if [ "$mode" = smearing ]; then
+        echo "   ngauss          = 0"
+        echo "   degauss         = 0.01"
+    fi
+    echo "   DeltaE          = 0.01"
+    echo "   Emin            = ${pdos_default_emin}"
+    echo "   Emax            = ${pdos_default_emax}"
+    echo ' /'
+}
+
 function qe_generate_pdos_input (){
-local pdos_default_emin pdos_default_emax pdos_fermi_energy
-read pdos_default_emin pdos_default_emax <<< `qe_default_dos_energy_window`
-pdos_fermi_energy=`qe_read_fermi_energy_from_outputs`
- 
-if echo "$pdos_fermi_energy" | awk '$1 ~ /^[-+]?[0-9]*\.?[0-9]+$/ {exit 0} {exit 1}'; then
-	echo " * 已读取 Fermi level：${pdos_fermi_energy} eV，默认 PDOS 能量范围：${pdos_default_emin} 到 ${pdos_default_emax} eV。"
-else
-	echo " * 未读取到 Fermi level，默认 PDOS 能量范围：${pdos_default_emin} 到 ${pdos_default_emax} eV。"
-fi
-echo
-PS3=''
-dosin_array=("非金属/有带隙掺杂体系" "金属/费米面穿过能带掺杂体系" "返回")
-select idosin in "${dosin_array[@]}"; do 
-	case $idosin in 
-		"非金属/有带隙掺杂体系")
-			echo '&PROJWFC' >> pdos.in
-			echo "   prefix          = '"${prefix}"'" >> pdos.in
-			echo "   outdir          = './tmp'" >> pdos.in
-			echo "   filpdos         = 'pdos.dat' "	>> pdos.in
-			echo "   DeltaE          = 0.01" >> pdos.in
-			echo "   Emin            = ${pdos_default_emin}" >> pdos.in
-			echo "   Emax            = ${pdos_default_emax}" >> pdos.in
-			echo ' /' >> pdos.in
-			break
-			;;
-		"金属/费米面穿过能带掺杂体系")
-			echo '&PROJWFC' >> pdos.in
-			echo "   prefix          = '"${prefix}"'" >> pdos.in
-			echo "   outdir          = './tmp'" >> pdos.in
-			echo "	 filpdos		 = 'pdos.dat'"	>>pdos.in		
-			echo "   ngauss          = 0" >> pdos.in
-			echo "   degauss         = 0.01" >> pdos.in
-			echo "   DeltaE          = 0.01" >> pdos.in
-			echo "   Emin            = ${pdos_default_emin}" >> pdos.in
-			echo "   Emax            = ${pdos_default_emax}" >> pdos.in
-			echo ' /' >> pdos.in
-			break
-			;;
-		"返回")
-			qe_request_main_menu
-			return 0
-			;;
-		"*")
-			;;
-	esac
-done
+    local pdos_default_emin pdos_default_emax pdos_fermi_energy choice
+    read -r pdos_default_emin pdos_default_emax <<< "$(qe_default_dos_energy_window)"
+    pdos_fermi_energy="$(qe_read_fermi_energy_from_outputs)"
+    echo " * 默认 PDOS 能量范围：${pdos_default_emin} 到 ${pdos_default_emax} eV。"
+    [ -z "$pdos_fermi_energy" ] || echo " * 已读取 Fermi level：${pdos_fermi_energy} eV。"
+    echo ' 1) 非金属/有带隙掺杂体系'
+    echo ' 2) 金属/费米面穿过能带掺杂体系'
+    echo ' 3) 返回'
+    qe_read_choice choice '1 2 3' ' 请输入有效编号 1、2 或 3。' || return 1
+    case "$choice" in
+        1) qe_atomic_rewrite pdos.in qe_render_pdos_input tetrahedra ;;
+        2) qe_atomic_rewrite pdos.in qe_render_pdos_input smearing ;;
+        3) qe_request_main_menu; return 0 ;;
+    esac
 }
 
 function projwfcin (){
@@ -739,11 +732,11 @@ echo ' 请选择 projwfc.x 输入文件类型：'
 echo '  1) PDOS 输入文件'
 echo '  2) LDOS 输入文件'
 echo '  3) 返回'
-read projwfc_input_type
+read -r projwfc_input_type || return 1
 while [ "$projwfc_input_type" != "1" ] && [ "$projwfc_input_type" != "2" ] && [ "$projwfc_input_type" != "3" ]
 do
 	echo ' 请输入 1、2 或 3。'
-	read projwfc_input_type
+	read -r projwfc_input_type || return 1
 done
 
 case "$projwfc_input_type" in
@@ -973,7 +966,7 @@ select ippin in "${ppin_array[@]}"; do
 			qe_request_main_menu
 			return 0
 			;;
-		"*")
+		*) echo "请输入有效的功能编号..." >&2
 			;;
 	esac
 done	
@@ -1002,7 +995,7 @@ if [ "$QE_BANDIN_COMPACT" != "1" ]; then
 	echo " * lsym=.true. 会让 bands.x 使用小群对称性分析能带。"
 	echo
 	qe_bandin_menu
-	read bands_arg
+	read -r bands_arg || return 1
 	while [ "$bands_arg" != "0" ]; do
 		case "$bands_arg" in
 			1)
@@ -1012,7 +1005,7 @@ if [ "$QE_BANDIN_COMPACT" != "1" ]; then
 					case $bands_lsym_choice in
 						"保持 lsym=.false."*) bands_lsym='false'; break ;;
 						"开启 lsym=.true."*) bands_lsym='true'; break ;;
-						"*") ;;
+						*) echo "请输入有效的功能编号..." >&2 ;;
 					esac
 				done
 				;;
@@ -1024,7 +1017,7 @@ if [ "$QE_BANDIN_COMPACT" != "1" ]; then
 				;;
 		esac
 		qe_bandin_menu
-		read bands_arg
+		read -r bands_arg || return 1
 	done
 fi
 

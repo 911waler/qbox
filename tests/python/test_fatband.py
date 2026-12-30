@@ -1,0 +1,354 @@
+"""QE 7 projection, path, PDOS and workflow contracts, without running QE."""
+import csv
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "src"))
+from qbox.io.fatband import complete_nbnd, mesh_size, path_vertices, prepare
+from qbox.io.wannier_inputs import parse_namelists
+from qbox.postprocess.fatband import (
+    RY_TO_EV, band_edges, mesh_dos, orbital_groups, path_axis, read_projections, render_pair,
+)
+from qbox.postprocess.fatband_plot import averaged_weights
+
+SCF = """&CONTROL calculation='scf', prefix='silicon', outdir='./old', pseudo_dir='./pp' /
+&SYSTEM ibrav=2, celldm(1)=10.26, nat=2, ntyp=1, ecutwfc=20 /
+&ELECTRONS conv_thr=1.d-8 /
+ATOMIC_SPECIES
+Si 28.085 Si.UPF
+ATOMIC_POSITIONS crystal
+Si 0 0 0
+Si 0.25 0.25 0.25
+K_POINTS automatic
+ 3 1 1 0 0 0
+! keep this line
+"""
+BANDS = """K_POINTS {crystal_b}
+2
+0 0 0 2 ! GAMMA
+0.5 0 0.5 1 ! X
+"""
+LOG = """state #   1: atom   1 (Si ), wfc  1 (l=0 m= 1)
+state #   2: atom   2 (Si ), wfc  2 (l=1 j=1.5 m_j=-1.5)
+JOB DONE.
+"""
+
+
+def projections(spins=1):
+    header = (f'<PROJECTIONS><HEADER NUMBER_OF_BANDS="2" NUMBER_OF_K-POINTS="3" '
+              f'NUMBER_OF_SPIN_COMPONENTS="{spins}" NUMBER_OF_ATOMIC_WFC="2" '
+              'NUMBER_OF_ELECTRONS="2"/><EIGENSTATES>')
+    blocks = []
+    for spin in range(1, spins + 1):
+        for k in range(3):
+            blocks.append(f"""<K-POINT Weight="0.333333333">{k * .5} 0 0</K-POINT>
+                <E>{-.10 + .01 * k} {spin * .1 + .02 * k}</E>
+                <PROJS>
+                <ATOMIC_WFC index="1" spin="{spin}">.3 -.4  0 -.6</ATOMIC_WFC>
+                <ATOMIC_WFC index="2" spin="{spin}">.5 0  .1 .2</ATOMIC_WFC>
+                </PROJS>""")
+    return header + "".join(blocks) + "</EIGENSTATES></PROJECTIONS>"
+
+
+class FatbandTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.source = self.root / "si.scf.in"
+        self.source.write_text(SCF)
+        self.template = self.root / "path.in"
+        self.template.write_text(BANDS)
+        self.run = self.root / "run"
+        self.run.mkdir()
+        self.log = self.run / "projwfc.out"
+        self.log.write_text(LOG)
+        self.xml = self.root / "proj.xml"
+
+    def read(self, xml=None, selection=""):
+        self.xml.write_text(xml or projections())
+        return read_projections(self.xml, *orbital_groups(self.log, selection), 3)
+
+    def test_prepare_isolated_inputs_with_trailing_card_and_mesh(self):
+        self.source.write_text(SCF + "HUBBARD (ortho-atomic)\nU Si-3p 1.0\n")
+        before = self.source.read_bytes()
+        prepare(self.run, self.source, self.template, True)
+        (self.run / "scf.out").write_text("number of Kohn-Sham states= 4\n")
+        complete_nbnd(self.run)
+        self.assertEqual(self.source.read_bytes(), before)
+        self.assertEqual(self.template.read_text(), BANDS)
+        for name in ("scf", "bands", "mesh"):
+            text = (self.run / f"{name}.in").read_text()
+            control = parse_namelists(text)["control"]
+            self.assertEqual(control["outdir"], str(self.run / "tmp"))
+            self.assertEqual(control["pseudo_dir"], "./pp")
+            self.assertIn("U Si-3p 1.0", text)
+            if name != "scf":
+                self.assertEqual(parse_namelists(text)["system"]["nbnd"], 12)
+        self.assertEqual(mesh_size((self.run / "mesh.in").read_text()), 3)
+        self.assertIn(BANDS, (self.run / "bands.in").read_text())
+        self.assertFalse(parse_namelists((self.run / "projwfc.in").read_text())["projwfc"]["lsym"])
+
+    def test_auto_path_and_template_nbnd(self):
+        prepare(self.run, self.source, "")
+        vertices, _ = path_vertices((self.run / "bands.in").read_text())
+        self.assertGreater(vertices[-1][0], 10)
+        self.template.write_text("&SYSTEM nbnd=21 /\n" + BANDS)
+        other = self.root / "other"
+        other.mkdir()
+        prepare(other, self.source, self.template, True)
+        complete_nbnd(other)
+        self.assertEqual(parse_namelists((other / "mesh.in").read_text())["system"]["nbnd"], 21)
+
+    def test_break_is_not_integrated_or_connected(self):
+        path = BANDS.replace("\n2\n", "\n4\n").replace("1 ! X", "1 ! X\n0 0 .5 2 ! L\n0 0 0 1 ! GAMMA")
+        vertices, breaks = path_vertices(path)
+        x, ticks, names, segments = path_axis(np.array([[i, 0, 0] for i in range(6)]), vertices, breaks)
+        np.testing.assert_allclose(x, [0, 1, 2, 2, 3, 4])
+        self.assertEqual(names[1], "X|L")
+        self.assertEqual(segments, [slice(0, 3), slice(3, 6)])
+
+    def test_complex_modulus_groups_and_spin_order(self):
+        data = self.read(projections(2), "Si:s,#2:p,all=#1-2+Si:s")
+        np.testing.assert_allclose(data.weights[:, 1, 1], [[.25, .36], [.25, .05], [.5, .41]])
+        np.testing.assert_allclose(data.total, data.weights[2])
+        self.assertAlmostEqual(data.energies[1, 1, 1], .22 * RY_TO_EV)
+        self.assertIsNone(band_edges(data, {}))
+        with self.assertRaises(ValueError):
+            self.read(selection="Si:d")
+
+    def test_damaged_projections_cannot_produce_a_plot(self):
+        xml = projections()
+        for corrupted in (xml.replace('index="2"', 'index="1"', 1),
+                          xml.replace(".3 -.4", "nan -.4", 1), xml.replace(".3 -.4", "0", 1),
+                          xml.replace('K-POINTS="3"', 'K-POINTS="9"'),
+                          xml.replace('spin="1"', 'spin="2"', 1)):
+            with self.assertRaises(ValueError):
+                self.read(corrupted)
+
+    def test_fixed_gap_and_display_only_degeneracy_average(self):
+        data = self.read()
+        self.assertEqual(band_edges(data, {}), {"VBM": (0, 2, 0), "CBM": (0, 0, 1)})
+        self.assertIsNone(band_edges(data, {"occupations": "smearing"}))
+        self.assertIsNone(band_edges(data, {"noncolin": True}))
+        data.energies[0, 0, 1] = data.energies[0, 0, 0] + .00009
+        self.assertIsNone(band_edges(data, {}))
+        display = averaged_weights(data.weights[:, 0], data.energies[0])
+        np.testing.assert_allclose(display[0, 0], [.305, .305])
+        np.testing.assert_allclose(data.weights[0, 0, 0], [.25, .36])
+
+    def test_pdos_normalization_and_grid_validation(self):
+        for ns, spinor, count in ((1, False, 4), (1, True, 2), (2, False, 2)):
+            data = self.read(projections(ns))
+            grid, dos = mesh_dos(data, spinor)
+            np.testing.assert_allclose(dos[:, 0].sum(axis=1) * .005, count)
+            np.testing.assert_allclose(dos[:, 1], dos[:, 2:].sum(axis=1), atol=1e-12)
+            data.k_weights[0, 0] = 0
+            with self.assertRaises(ValueError):
+                mesh_dos(data, spinor)
+        with self.assertRaises(ValueError):
+            mesh_size(BANDS)
+
+    def full_pseudos(self):
+        pp = self.root / "full potentials"
+        pp.mkdir()
+        (pp / "Si.rel.upf").write_text('<PP_HEADER element="Si " has_so="T" relativistic="full"/>')
+        return pp
+
+    def test_both_reuses_input_path_and_grid_and_scales_empty_bands(self):
+        before = self.source.read_bytes()
+        pp = self.full_pseudos()
+        prepare(self.run, self.source, self.template, mode="both", pseudo_dir=pp)
+        self.assertEqual(self.source.read_bytes(), before)
+        off, on = self.run / "noSOC", self.run / "SOC"
+        for branch, flag, n, expected in ((off, False, 4, 12), (on, True, 8, 24)):
+            (branch / "scf.out").write_text(f"number of Kohn-Sham states= {n}\n")
+            complete_nbnd(branch, off if flag else None)
+            for stage in ("scf", "bands", "mesh"):
+                text = (branch / f"{stage}.in").read_text()
+                config = parse_namelists(text)
+                self.assertIn("Si 28.085 Si.rel.upf", text)
+                self.assertEqual(config["control"]["pseudo_dir"], str(pp))
+                self.assertEqual(config["control"]["outdir"], str(branch / "tmp"))
+                for field in ("noncolin", "lspinorb"):
+                    self.assertIs(config["system"][field], flag)
+                if stage != "scf":
+                    self.assertEqual(config["system"]["nbnd"], expected)
+            self.assertIn(BANDS, (branch / "bands.in").read_text())
+            self.assertIn("3 1 1 0 0 0", (branch / "mesh.in").read_text())
+
+    def test_single_soc_switches_respect_explicit_state_counts(self):
+        self.template.write_text("&SYSTEM nbnd=10, noncolin=.false. /\n" + BANDS)
+        prepare(self.run, self.source, self.template, mode="on", pseudo_dir=self.full_pseudos())
+        self.assertEqual(parse_namelists((self.run / "bands.in").read_text())["system"]["nbnd"], 20)
+        self.assertFalse((self.run / "mesh.in").exists())
+        self.source.write_text(SCF.replace("nat=2", "nat=2, noncolin=.true., lspinorb=.true., nspin=4, nbnd=14"))
+        off = self.root / "off"
+        off.mkdir()
+        prepare(off, self.source, self.template, mode="off")
+        scf = parse_namelists((off / "scf.in").read_text())["system"]
+        self.assertFalse(scf["noncolin"] or scf["lspinorb"])
+        self.assertEqual((scf["nspin"], scf["nbnd"]), (1, 7))
+        self.assertEqual(parse_namelists((off / "bands.in").read_text())["system"]["nbnd"], 10)
+
+    def test_soc_fails_before_launch_on_scalar_or_ambiguous_potentials(self):
+        pp = self.full_pseudos()
+        self.source.write_text(SCF.replace("./pp", str(pp)))
+        (pp / "Si.UPF").write_text('<PP_HEADER element="Si" has_so="F"/>')
+        with self.assertRaisesRegex(ValueError, "全相对论"):
+            prepare(self.run, self.source, self.template, mode="both")
+        self.assertFalse((self.run / "noSOC").exists())
+        (pp / "other.upf").write_bytes((pp / "Si.rel.upf").read_bytes())
+        with self.assertRaisesRegex(ValueError, "唯一"):
+            prepare(self.run, self.source, self.template, mode="on", pseudo_dir=pp)
+
+    def test_magnetic_model_is_not_silently_discarded(self):
+        self.source.write_text(SCF.replace("nat=2", "nat=2, nspin=2, starting_magnetization(1)=0.5"))
+        with self.assertRaisesRegex(ValueError, "共线磁性"):
+            prepare(self.run, self.source, self.template, mode="on", pseudo_dir=self.full_pseudos())
+
+    def mock_pair(self):
+        prepare(self.run, self.source, self.template, mode="both", pseudo_dir=self.full_pseudos())
+        for branch in ("noSOC", "SOC"):
+            root = self.run / branch
+            for stage in ("scf", "mesh", "mesh_proj", "bands", "projwfc"):
+                (root / f"{stage}.out").write_text(LOG)
+            xml = projections()
+            if branch == "SOC":
+                xml = xml.replace('BANDS="2"', 'BANDS="4"')
+                xml = re.sub(r"<E>(\S+) (\S+)</E>", r"<E>\1 \1 \2 \2</E>", xml)
+                xml = xml.replace("</ATOMIC_WFC>", " 0.1 0 0.1 0</ATOMIC_WFC>")
+            saved = root / "tmp/silicon.save"
+            saved.mkdir()
+            (saved / "atomic_proj.xml").write_text(xml)
+            (root / "mesh.xml").write_text(xml)
+
+    def test_comparison_regroups_and_preserves_old_figure(self):
+        self.mock_pair()
+        old = self.run / "Fatband_PDOS_comparison.pdf"
+        old.write_bytes(b"old")
+        result = subprocess.run([str(ROOT / "qbox"), "--task", "41", "--plot-only", str(self.run),
+                                 "--project", "Si:p,Si:s"], text=True, capture_output=True,
+                                env=dict(os.environ, QBOX_PYTHON=sys.executable), timeout=90)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        target, = self.run.glob("redraw-*")
+        self.assertEqual(old.read_bytes(), b"old")
+        report = json.loads((target / "comparison.json").read_text())
+        self.assertFalse(report["noSOC"]["soc"])
+        self.assertTrue(report["SOC"]["soc"])
+        self.assertAlmostEqual(report["path_gap_SOC_minus_noSOC_eV"], 0.)
+        for name in ("SOC", "noSOC"):
+            self.assertEqual(report[name]["groups"], ["Si:p", "Si:s"])
+            self.assertTrue((target / name / "pdos.csv").is_file())
+        for suffix in ("png", "pdf", "svg"):
+            self.assertGreater((target / f"Fatband_PDOS_comparison.{suffix}").stat().st_size, 100)
+
+    def test_comparison_rejects_mismatches_and_incomplete_runs(self):
+        self.mock_pair()
+        on = self.run / "SOC"
+        for filename, original, replacement in (
+                ("mesh.xml", "0.5 0 0</K-POINT>", "0.6 0 0</K-POINT>"),
+                ("bands.in", "! X", "! L"),
+                ("scf.in", "ecutwfc=20", "ecutwfc=30"),
+                ("mesh_proj.out", "JOB DONE.", "convergence NOT achieved")):
+            with self.subTest(filename=filename):
+                path = on / filename
+                text = path.read_text()
+                self.assertIn(original, text)
+                path.write_text(text.replace(original, replacement))
+                with self.assertRaises(ValueError):
+                    render_pair(self.run, "")
+                self.assertFalse((self.run / "Fatband_PDOS_comparison.png").exists())
+                path.write_text(text)
+
+    def test_numeric_menu_stops_on_failed_soc_branch_without_plotting(self):
+        pp = self.full_pseudos()
+        script = r"""
+            QBOX_TEST_MODE=1 source "$1" || exit
+            qe_ensure_runtime_for() { return 0; }
+            qe_report_compute_resources() { :; }
+            mpirun() {
+                echo "$5" >> stages
+                case "$5" in
+                    */noSOC/scf.in) echo "number of Kohn-Sham states= 4";;
+                    */noSOC/mesh_proj.in) mkdir -p FATBAND/si/noSOC/tmp/silicon.save
+                        touch FATBAND/si/noSOC/tmp/silicon.save/atomic_proj.xml;;
+                    */SOC/scf.in) echo "convergence NOT achieved";;
+                esac
+                echo "JOB DONE."
+            }
+            QBOX_FATBAND_BANDS=path.in qe_main 41 si.scf.in
+        """
+        env = dict(os.environ, QBOX_PYTHON=sys.executable, QBOX_SOC_PSEUDO_DIR=str(pp))
+        result = subprocess.run(["bash", "-c", script, "test-fatband", str(ROOT / "qbox")],
+                                cwd=self.root, env=env, input="0\n3\n1\n", text=True,
+                                capture_output=True, timeout=60)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("1) 不开启 SOC", result.stdout)
+        self.assertIn("2) 开启 SOC", result.stdout)
+        self.assertIn("3) 关闭和开启 SOC 都计算", result.stdout)
+        self.assertIn("请输入 1、2 或 3", result.stderr)
+        self.assertIn("scf 失败", result.stderr)
+        self.assertNotIn("同时计算均匀网格 PDOS", result.stdout)
+        self.assertEqual((self.root / "stages").read_text().splitlines(),
+                         [f"FATBAND/si/noSOC/{stage}.in" for stage in
+                          ("scf", "mesh", "mesh_proj", "bands", "projwfc")] + ["FATBAND/si/SOC/scf.in"])
+        self.assertFalse((self.root / "FATBAND/si/comparison.json").exists())
+
+    def test_failed_band_stage_stops_projection_and_keeps_old_run(self):
+        previous = self.root / "FATBAND/si"
+        previous.mkdir(parents=True)
+        (previous / "fatband.csv").write_text("old")
+        script = r"""
+            QBOX_TEST_MODE=1 source "$1" || exit
+            qe_ensure_runtime_for() { return 0; }
+            mpirun() {
+                echo "$5" >> stages
+                case "$5" in
+                    */scf.in) echo "number of Kohn-Sham states= 4";;
+                    */bands.in) echo "eigenvalues not converged";;
+                esac
+                echo "JOB DONE."
+            }
+            QBOX_TASK_ID=41 QBOX_FATBAND_NP=1 QBOX_FATBAND_BANDS=path.in qe_main si.scf.in
+        """
+        result = subprocess.run(["bash", "-c", script, "test-fatband", str(ROOT / "qbox")],
+                                cwd=self.root, env=dict(os.environ, QBOX_PYTHON=sys.executable),
+                                text=True, capture_output=True, timeout=45)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("bands 失败", result.stderr)
+        self.assertEqual([Path(f).name for f in (self.root / "stages").read_text().splitlines()],
+                         ["scf.in", "bands.in"])
+        self.assertEqual((previous / "fatband.csv").read_text(), "old")
+
+    def test_public_redraw_writes_raw_weights_edges_and_pdos_without_qe(self):
+        prepare(self.run, self.source, self.template, True)
+        for stage in ("scf", "mesh", "bands", "mesh_proj"):
+            (self.run / f"{stage}.out").write_text(LOG)
+        saved = self.run / "tmp/silicon.save"
+        saved.mkdir()
+        (saved / "atomic_proj.xml").write_text(projections())
+        (self.run / "mesh.xml").write_text(projections())
+        result = subprocess.run([str(ROOT / "qbox"), "--task", "fatband", "--plot-only", str(self.run)],
+                                env=dict(os.environ, QBOX_PYTHON=sys.executable), capture_output=True,
+                                text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for name in ("fatband.png", "fatband.pdf", "pdos.csv"):
+            self.assertGreater((self.run / name).stat().st_size, 100)
+        self.assertEqual(json.loads((self.run / "summary.json").read_text())["reference"], "mid")
+        rows = list(csv.DictReader((self.run / "band_edges.csv").read_text().splitlines()))
+        self.assertAlmostEqual(float(rows[0]["Si:s_fraction"]), .5)
+        self.assertAlmostEqual(float(rows[0]["relative_eV"]), -float(rows[1]["relative_eV"]))
+
+
+if __name__ == "__main__":
+    unittest.main()
