@@ -634,7 +634,43 @@ test_staging_failure_rolls_back_target_and_cleans_stage() {
     )
 }
 
-test_staging_success_preserves_mode_and_links_context() {
+test_staging_copy_failure_rolls_back_target_and_cleans_stage() {
+    local sandbox failed_input
+    for failed_input in water_QE.tmp water.cif; do
+        sandbox="$(new_sandbox)" || return 1
+        (
+            cd "$sandbox" || exit 1
+            source_qbox
+            prepare_structure_sandbox "$sandbox" || exit 1
+            qe_prepare_structure_context "$fname1" || exit 1
+            printf '%s\n' 'original target' >water.md.in
+            stage_probe_generator() { : >"$sandbox/generator-ran"; }
+            cp() {
+                case "${@: -1}" in
+                    "$sandbox"/.qbox-md.*/"$failed_input")
+                        printf '%s\n' 'partial copy' >"${@: -1}"
+                        return 47
+                        ;;
+                esac
+                command cp "$@"
+            }
+            qe_generate_in_staging md water.md.in stage_probe_generator
+            local status=$?
+            assert_eq 47 "$status" "copy failure status changed for $failed_input" || exit 1
+            [ ! -e generator-ran ] || { fail 'generator ran after a failed input copy'; exit 1; }
+            assert_eq 'original target' "$(cat water.md.in)" 'failed copy replaced target' || exit 1
+            [ -z "$(find . -maxdepth 1 -type d -name '.qbox-md.*' -print -quit)" ] || {
+                fail 'failed copy leaked its staging directory'
+                exit 1
+            }
+            assert_eq 1 "${#QE_CLEANUP_PATHS[@]}" 'failed copy changed context registration' || exit 1
+            assert_eq "$QE_STRUCT_DIR" "${QE_CLEANUP_PATHS[0]}" 'failed copy unregistered the context' || exit 1
+            qe_release_structure_context || exit 1
+        ) || return 1
+    done
+}
+
+test_staging_success_preserves_mode_and_isolates_context() {
     local sandbox
     sandbox="$(new_sandbox)" || return 1
     (
@@ -645,13 +681,17 @@ test_staging_success_preserves_mode_and_links_context() {
         printf '%s\n' 'original target' >water.md.in
         chmod 640 water.md.in
         stage_probe_generator() {
-            [ -L water_QE.tmp ] || return 11
-            [ -L water.cif ] || return 12
+            assert_file_equals "$QE_TMP_FIXTURE" water_QE.tmp || return 11
+            assert_file_equals "$STRUCTURE_FIXTURE" water.cif || return 12
+            printf '%s\n' 'generator changed its local coordinates' >water_QE.tmp
+            printf '%s\n' 'generator changed its local source' >water.cif
             printf '%s\n' 'replacement target' >water.md.in
         }
         qe_generate_in_staging md water.md.in stage_probe_generator || exit 1
         assert_eq 'replacement target' "$(cat water.md.in)" 'successful staging did not replace target' || exit 1
         assert_eq 640 "$(stat -c '%a' water.md.in)" 'successful staging changed target mode' || exit 1
+        assert_file_equals "$QE_TMP_FIXTURE" "$QE_STRUCT_TMP" 'staging changed the shared coordinates' || exit 1
+        assert_file_equals "$STRUCTURE_FIXTURE" water.cif 'staging changed the original source' || exit 1
         [ -z "$(find . -maxdepth 1 -type d -name '.qbox-md.*' -print -quit)" ] || {
             fail 'successful staging leaked its directory'
             exit 1
@@ -987,7 +1027,8 @@ run_test 'structure release removes only registered context' test_structure_cont
 run_test 'pwin uses shared structure preparation' test_pwin_uses_shared_structure_preparation
 run_test 'mdin uses shared structure preparation' test_mdin_uses_shared_structure_preparation
 run_test 'staging failure rolls back target and cleans stage' test_staging_failure_rolls_back_target_and_cleans_stage
-run_test 'staging success preserves mode and links context' test_staging_success_preserves_mode_and_links_context
+run_test 'staging copy failure rolls back target and cleans stage' test_staging_copy_failure_rolls_back_target_and_cleans_stage
+run_test 'staging success preserves mode and isolates context' test_staging_success_preserves_mode_and_isolates_context
 run_test 'empty input releases existing context first' test_prepare_empty_input_releases_existing_context_first
 run_test 'preparation failures leave no context or legacy tmp' test_prepare_failure_paths_leave_no_context_or_legacy_tmp
 run_test 'context release failure preserves handle for retry' test_context_release_failure_preserves_handle_for_retry
