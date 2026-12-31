@@ -1,5 +1,6 @@
 """Task 2 navigation exercises generated inputs without launching QE."""
 import importlib.util
+from qe_fixture import silicon_modes
 import json
 import os
 from pathlib import Path
@@ -324,8 +325,8 @@ class PhononMenuTests(unittest.TestCase):
                 readme.write_text('Keep my original instructions')
                 if thermo:
                     mold = root / 'silicon.molden'
-                    mold.write_text('[FREQ]\n123.5\n[FR-COORD]\n')
-                    answers = ['2', '2', str(mold), '', '', '3', '5']
+                    silicon_modes(mold)
+                    answers = ['2', '2', str(mold), '1', '1', '', '', '3', '5']
                 else:
                     answers = ['3', '1', '', '', '2', '5', '5']
                 status, output = self.session(directory, answers)
@@ -437,11 +438,11 @@ class PhononMenuTests(unittest.TestCase):
     def test_gas_thermo_converts_gamma_modes_to_shermo_only(self):
         with tempfile.TemporaryDirectory() as directory:
             mold = Path(directory) / 'dynmat.mold'
-            mold.write_text('[Molden Format]\n[FREQ]\n-1.0\n0.0\n123.5\n[FR-COORD]\n')
-            status, output = self.session(directory, ['2', '2', str(mold), ''], from_main_menu=True)
+            silicon_modes(mold)
+            status, output = self.session(directory, ['2', '2', str(mold), '1', '1', ''], from_main_menu=True)
             self.assertEqual(status, 0, output)
             shm = (Path(directory) / 'silicon.shm').read_text()
-            self.assertIn('*wavenum\n123.5\n', shm)
+            self.assertIn('*wavenum\n123.500000\n', shm)
             self.assertNotIn('-1.0', shm)
             self.assertFalse((Path(directory) / 'silicon.ph.in').exists())
             self.assertIn('Shermo', output)
@@ -460,20 +461,13 @@ class PhononMenuTests(unittest.TestCase):
         for filename in ('ph.out', 'silicon.ph.out'):
             with self.subTest(filename=filename), tempfile.TemporaryDirectory() as directory:
                 phonon = Path(directory) / filename
-                phonon.write_text('''Compute atoms 2
-  1  4 To be done
-  2  5 To be done
-  3  6 To be done
-freq ( 4) = 1.0 [THz] = 101.0 [cm-1]
-freq ( 5) = 2.0 [THz] = 202.0 [cm-1]
-freq ( 6) = 3.0 [THz] = 303.0 [cm-1]
-''')
+                silicon_modes(Path(directory) / "silicon.molden", ph_log=phonon)
                 if filename == 'ph.out':
                     (Path(directory) / 'silicon.ph.out').write_text('obsolete output must not be selected')
-                status, output = self.session(directory, ['1', '2', '', ''])
+                status, output = self.session(directory, ['1', '2', '', '1', ''])
                 self.assertEqual(status, 0, output)
                 shm = (Path(directory) / 'silicon.shm').read_text()
-                self.assertIn('*wavenum\n101.0\n202.0\n303.0\n', shm)
+                self.assertIn('*wavenum\n101.000000\n202.000000\n303.000000\n', shm)
                 self.assertIn('1.350000000    1.350000000    1.350000000', shm)
                 self.assertEqual(shm.count('Si\t'), 1)
                 instructions = (Path(directory) / 'silicon.README.txt').read_text()
@@ -590,8 +584,8 @@ exit "$status"
 
     def test_thermo_finds_new_molden_filename_and_safe_source_prefix(self):
         with tempfile.TemporaryDirectory() as directory:
-            (Path(directory) / 'qe_name.molden').write_text('[FREQ]\n123.5\n[FR-COORD]\n')
-            status, output = self.session(directory, ['2', '2', '', ''], SCF.replace("prefix='silicon'", "prefix='qe/name'"))
+            silicon_modes(Path(directory) / 'qe_name.molden')
+            status, output = self.session(directory, ['2', '2', '', '1', '1', ''], SCF.replace("prefix='silicon'", "prefix='qe/name'"))
             self.assertEqual(status, 0, output)
             self.assertTrue((Path(directory) / 'qe_name.shm').exists())
 

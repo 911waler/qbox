@@ -2,6 +2,7 @@
 import os
 import importlib.util
 from pathlib import Path
+from qe_fixture import silicon_modes
 import subprocess
 import sys
 import tempfile
@@ -218,8 +219,8 @@ Si 1.35 1.35 1.35
             root = Path(directory)
             (root / 'relax.cif').write_text(CIF)
             (root / 'relax.scf.in').write_text(SCF)
-            (root / 'silicon.molden').write_text('[FREQ]\n123.5\n[FR-COORD]\n')
-            result = self.launch(directory, '2\n\n2\n2\n\n\n')
+            silicon_modes(root / 'silicon.molden')
+            result = self.launch(directory, '2\n\n2\n2\n\n1\n1\n\n')
             transcript = result.stdout + result.stderr
             self.assertEqual(result.returncode, 0, transcript)
             self.assertEqual(result.stdout.count('请输入功能编号。'), 1, transcript)

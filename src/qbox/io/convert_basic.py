@@ -12,34 +12,10 @@ def main(argv=None):
     mode, infile, outfile = _argv[1], Path(_argv[2]), Path(_argv[3])
 
 
-    def dot(a, b):
-        return sum(x * y for x, y in zip(a, b))
-
+    from .lattice_math import determinant, dot, dual_basis
 
     def norm(a):
-        return math.sqrt(dot(a, a))
-
-
-    def inverse3(matrix):
-        a, b, c = matrix
-        det = (
-            a[0] * (b[1] * c[2] - b[2] * c[1])
-            - a[1] * (b[0] * c[2] - b[2] * c[0])
-            + a[2] * (b[0] * c[1] - b[1] * c[0])
-        )
-        if abs(det) < 1.0e-14:
-            raise ValueError("晶格矩阵不可逆")
-        return [
-            [(b[1] * c[2] - b[2] * c[1]) / det, (a[2] * c[1] - a[1] * c[2]) / det, (a[1] * b[2] - a[2] * b[1]) / det],
-            [(b[2] * c[0] - b[0] * c[2]) / det, (a[0] * c[2] - a[2] * c[0]) / det, (a[2] * b[0] - a[0] * b[2]) / det],
-            [(b[0] * c[1] - b[1] * c[0]) / det, (a[1] * c[0] - a[0] * c[1]) / det, (a[0] * b[1] - a[1] * b[0]) / det],
-        ]
-
-
-    def cart_to_frac(cart, lattice):
-        inv = inverse3(lattice)
-        return [sum(cart[j] * inv[j][i] for j in range(3)) for i in range(3)]
-
+        return math.hypot(*a)
 
     def read_cif(path):
         from qbox.io.cif_structure import load_ordered_cif
@@ -64,36 +40,63 @@ def main(argv=None):
 
 
     def read_poscar(path):
-        lines = [line.strip() for line in path.read_text(errors="ignore").splitlines() if line.strip()]
+        lines = [line.strip() for line in path.read_text().splitlines()]
         if len(lines) < 8:
             raise ValueError("POSCAR/VASP 文件过短")
-        scale = float(lines[1].split()[0])
-        if scale <= 0:
-            raise ValueError("内置转换暂不支持负的 POSCAR 缩放因子")
-        lattice = [[float(value) * scale for value in lines[i].split()[:3]] for i in range(2, 5)]
+
+        def values(line, *, scale=False):
+            fields = line.partition("!")[0].partition("#")[0].split()
+            row = [float(token.lower().replace("d", "e")) for token in (fields if scale else fields[:3])]
+            if len(row) not in ((1, 3) if scale else (3,)) or not all(map(math.isfinite, row)):
+                raise ValueError(f"POSCAR 数值或列数不正确：{line}")
+            return row
+
+        factors = values(lines[1], scale=True)
+        raw = [values(line) for line in lines[2:5]]
+        if len(factors) == 1:
+            factor = factors[0]
+            if factor < 0:
+                # A negative scalar gives the desired volume in Å³.
+                volume = abs(determinant(raw))
+                if not volume or not math.isfinite(volume):
+                    raise ValueError("无效的 POSCAR 晶胞体积")
+                factor = (-factor / volume)**(1/3)
+            factors = [factor]*3
+        if any(x <= 0 or not math.isfinite(x) for x in factors):
+            raise ValueError("POSCAR 三轴缩放必须为正，单一缩放因子不能为零")
+
+        def scaled(row):
+            # POSCAR scales Cartesian components (columns), never lattice rows.
+            return [v*s for v, s in zip(row, factors)]
+
+        lattice = [scaled(row) for row in raw]
         symbols = lines[5].split()
         if all(re.fullmatch(r"\d+", value) for value in symbols):
             raise ValueError("旧式 POSCAR 不含元素符号，无法可靠写出 CIF")
         counts = [int(value) for value in lines[6].split()]
-        if any(count <= 0 for count in counts):
+        if not counts or any(count <= 0 for count in counts):
             raise ValueError("POSCAR counts must be positive")
         if len(symbols) != len(counts):
             raise ValueError("POSCAR 元素与计数不匹配")
         index = 7
         if lines[index].lower().startswith("s"):
             index += 1
+        if index + sum(counts) >= len(lines):
+            raise ValueError("POSCAR 坐标行不足")
         direct = lines[index].lower().startswith("d")
         cartesian = lines[index].lower().startswith(("c", "k"))
         if not direct and not cartesian:
             raise ValueError("POSCAR 缺少 Direct/Cartesian 坐标类型")
         index += 1
+        dual = dual_basis(lattice, minimum=1e-14) if cartesian else None
         atoms = []
         for symbol, count in zip(symbols, counts):
             for _ in range(count):
-                coords = [float(value) for value in lines[index].split()[:3]]
+                coords = values(lines[index])
                 index += 1
                 if cartesian:
-                    coords = cart_to_frac([value * scale for value in coords], lattice)
+                    cart = scaled(coords)
+                    coords = [dot(cart, axis) for axis in dual]
                 atoms.append((symbol, coords))
         return lattice, atoms
 

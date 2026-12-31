@@ -114,6 +114,8 @@ def summary_lines(config, *, seed, version, spin_mode, output_dir,
     settings.append(f'spin={spin_mode}')
     lines.append('QE: ' + ' | '.join(settings))
     lines.extend(output_lines(config, output_dir))
+    if config.get('reference_warning'):
+        lines += [config['reference_warning'], 'QE reference path skipped. Wannier interpolation is retained.']
     if 'shift_current' in config.get('tasks', []):
         from .wannier_profiles import fields_for_tasks, _number
         fields = fields_for_tasks(config['tasks'])
@@ -163,22 +165,26 @@ def reference_steps(seed, files):
 def _qe_progress_steps(progress, seed, run_root, output_dir):
     lines, steps = [], []
     nscf = progress.get('nscf') or {}
-    nscf_ready = nscf.get('completed') and nscf.get('data_present')
+    nscf_ready = nscf.get('completed') and nscf.get('data_verified')
     for kind, title in (('scf', '自洽计算（SCF） / Self-consistent calculation (SCF)'),
                         ('nscf', '非自洽计算（NSCF） / Non-self-consistent calculation (NSCF)')):
         stage = progress.get(kind) or {}
         source = stage.get('input')
-        ready = stage.get('completed') and stage.get('data_present')
+        ready = stage.get('completed') and stage.get('data_verified')
         if source or stage.get('output'):
-            state = ('已完成，数据存在 / completed, data present' if ready else
+            state = ('已完成，保存数据与来源记录相符 / completed, restart provenance verified' if ready else
+                     '计算已完成，文件存在但来源未确认 / completed, files present, provenance unverified'
+                     if stage.get('completed') and stage.get('data_present') else
                      '计算已完成，缺少数据或完整性未确认 / completed, data missing or completeness unverified'
                      if stage.get('completed') else '已有输入，未确认完成 / input available, completion unverified')
             lines.append(f'{kind.upper()}: {_display_path(source or stage["output"], output_dir)} — {state}')
+            if stage.get('data_note') and not ready:
+                lines.append('  ' + stage['data_note'])
         if ready or kind == 'scf' and nscf_ready:
             continue
         if stage.get('completed'):
-            lines += ['缺少的数据需先恢复；无法恢复时，使用已有输入重新计算。',
-                      'Restore the missing data, or rerun the existing input if recovery is unavailable.']
+            lines += ['先核实保存数据属于本次计算。若无法核实，请按下列步骤重新计算，并保留已有日志和数据。',
+                      'Check the origin of the restart files before reuse. If uncertain, preserve existing logs and data and rerun the steps below.']
         if kind == 'scf' and source is None:
             lines += ['未找到可复用的 SCF 输入或数据；运行 NSCF 前需先准备自洽电荷密度。',
                       'No reusable SCF input/data found; prepare the self-consistent charge density before NSCF.']
@@ -197,6 +203,9 @@ def new_model_lines(config, *, seed, version, qe, source_path, run_root,
     lines = summary_lines(config, seed=seed, version=version, spin_mode=qe.spin_mode,
                           output_dir=output_dir, source_path=source_path,
                           run_root=run_root, prefix=qe.prefix, outdir=outdir)
+    if {'orbital_magnetization', 'current_induced_magnetization'}.intersection(config.get('tasks') or []):
+        lines.append('请核对 QE 7.5 的 uHu 导出条件，需要模守恒赝势和非 Γ 专用波函数。'
+                     ' / uHu requires norm-conserving potentials and non-Gamma-only wavefunctions.')
     steps = []
     progress = config.get('qe_progress')
     if progress is not None:

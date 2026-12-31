@@ -250,9 +250,22 @@ class TerminalTests(unittest.TestCase):
     def test_band_mpi_fields_show_one_resource_sample_in_both_panels(self):
         script = """
             source "$1"
-            touch sample.scf.in
             mkdir BAND
-            touch BAND/sample.bands.in BAND/bands.in
+            cat > sample.scf.in <<'SCF'
+&CONTROL prefix='sample', calculation='scf' /
+&SYSTEM ibrav=1, A=5, ntyp=1, nat=1, ecutwfc=20 /
+ATOMIC_SPECIES
+Si 28 Si.upf
+ATOMIC_POSITIONS crystal
+Si 0 0 0
+K_POINTS automatic
+2 2 2 0 0 0
+SCF
+            echo '<PP_HEADER element="Si" z_valence="4" functional="PBE"/>' >Si.upf
+            sed -i "s/prefix=/pseudo_dir='.', prefix=/" sample.scf.in
+            sed -e "s/'scf'/'bands'/" -e '/K_POINTS/,$d' sample.scf.in >BAND/sample.bands.in
+            printf 'K_POINTS crystal_b\\n2\\n0 0 0 10\\n0 0 .5 1\\n' >>BAND/sample.bands.in
+            echo "&bands prefix='sample' /" >BAND/bands.in
             qe_ensure_band_inputs() { :; }
             qe_ask_recalculate_band_completed() { echo no; }
             qe_ensure_runtime_for() { :; }
@@ -353,6 +366,24 @@ class TerminalTests(unittest.TestCase):
         self.finish()
         self.assertFalse((self.root / "FATBAND").exists())
 
+    def test_soc_library_is_fourth_choice_and_accepts_arrows(self):
+        script = """
+            source "$1"
+            mkdir -p QE/SOC
+            echo '<PP_HEADER element="C" has_so="T" relativistic="full"/>' >QE/SOC/C.upf
+            export QBOX_PSEUDO_ROOT="$PWD" QBOX_SOC_PSEUDO_DIR=""
+            declare -A pwin_soc_files=()
+            ntyp=1
+            atmtype[1]=C
+            qe_select_pseudolib || exit 1
+            echo "chosen:$pseudolib:${pwin_soc_files[C]}"
+        """
+        self.launch("bash", "-c", script, "test", ROOT / "qbox")
+        self.expect("全相对论 UPF")
+        os.write(self.master, b"\x1b[B" * 3 + b"\r")
+        self.expect("chosen:SOC:C.upf")
+        self.finish()
+
     def test_pw_sparse_functional_and_advanced_diagonalization(self):
         script = """
             source "$1"
@@ -409,6 +440,7 @@ class TerminalTests(unittest.TestCase):
 
     def test_pp_arrows_from_main_create_selected_file(self):
         self.launch()
+        (self.root / "sample.scf.in").write_text("&CONTROL prefix='sample' /\n&SYSTEM nspin=2 /\n")
         self.expect("输入文件生成")
         os.write(self.master, b"6\r")
         self.expect("pp.x 后处理类型")
@@ -488,6 +520,7 @@ class TerminalTests(unittest.TestCase):
     def test_plain_submenu_in_dumb_terminal(self):
         self.launch(ROOT / "qbox", "--task", "6", TERM="dumb")
         self.assertNotIn(b"\x1b[", self.expect("自旋密度"))
+        (self.root / "sample.scf.in").write_text("&CONTROL prefix='sample' /\n&SYSTEM nspin=2 /\n")
         os.write(self.master, b"2\r")
         self.finish()
         self.assertTrue((self.root / "spinden.pp.in").exists())

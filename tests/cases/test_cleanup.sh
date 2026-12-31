@@ -322,7 +322,8 @@ test_cluster_velocity_concurrent_sandboxes_preserve_sentinels() {
                     barrier_dir="$3"
                     barrier_label="$4"
                     barrier_armed=1
-                    awk() {
+                    eval "$(declare -f qbox_python | sed "1s/qbox_python/cluster_test_python/")"
+                    qbox_python() {
                         local observed
                         if [ "${barrier_armed:-0}" = 1 ] && [ -n "${symbols_file:-}" ] && [ -s "$symbols_file" ]; then
                             barrier_armed=0
@@ -334,7 +335,7 @@ test_cluster_velocity_concurrent_sandboxes_preserve_sentinels() {
                             : >"$barrier_dir/ready-$barrier_label"
                             while [ ! -e "$barrier_dir/release" ]; do sleep 0.01; done
                         fi
-                        command awk "$@"
+                        cluster_test_python "$@"
                     }
                     cluster_velocities
                 ' _ "$PROJECT_ROOT/qbox" "$sandbox/molecule.cif" "$barrier_dir" "$label"

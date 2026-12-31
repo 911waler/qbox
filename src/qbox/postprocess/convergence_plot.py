@@ -13,24 +13,29 @@ def main(argv=None):
     all_path, last_path, output_prefix = _argv[1:]
 
     def read_data(path):
-        rows = []
-        for line in Path(path).read_text(errors="ignore").splitlines():
-            fields = line.split()
-            if len(fields) >= 2:
-                rows.append((float(fields[0]), float(fields[1])))
-        if not rows:
+        groups = {}
+        label = "SCF final energies"
+        for line in Path(path).read_text().splitlines():
+            if line.startswith("# "):
+                label = line[2:]
+            elif line.strip():
+                x, y = line.split()
+                groups.setdefault(label, []).append((int(x), float(y)))
+        if not groups:
             raise ValueError("convergence data is empty")
-        return list(zip(*rows))
+        return groups
 
-    all_x, all_y = read_data(all_path)
-    last_x, last_y = read_data(last_path)
-    fig, axes = plt.subplots(2, 1, figsize=(7.2, 7.2), constrained_layout=True)
-    for ax, x, y, title in ((axes[0], all_x, all_y, "Total variation"), (axes[1], last_x, last_y, "Last 5 steps")):
-        ax.plot(x, y, marker="o", linewidth=1.8, markersize=4.5, color="#185FA5")
-        ax.set_xlabel("Steps")
-        ax.set_ylabel("Energy variation (eV)")
-        ax.set_title(title)
-        ax.grid(True, linewidth=0.5, alpha=0.35)
+    full, tail = read_data(all_path), read_data(last_path)
+    fig, axes = plt.subplots(len(full), 2, figsize=(11, 3.8 * len(full)),
+                             squeeze=False, constrained_layout=True)
+    for row, label in enumerate(full):
+        for ax, rows, suffix in zip(axes[row], (full[label], tail[label]), ("", " / last 5")):
+            x, y = zip(*rows)
+            ax.plot(x, y, marker="o", linewidth=1.8, markersize=4.5, color="#185FA5")
+            ax.set_xlabel("SCF cycle" if label.startswith("SCF") else "Electronic energy record")
+            ax.set_ylabel("Energy relative to first point (eV)")
+            ax.set_title(label + suffix, fontsize=10)
+            ax.grid(True, linewidth=0.5, alpha=0.35)
     fig.savefig(output_prefix + ".png", dpi=300)
     fig.savefig(output_prefix + ".svg")
 

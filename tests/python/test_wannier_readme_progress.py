@@ -15,7 +15,8 @@ class ReadmeProgressTests(unittest.TestCase):
 
     def guide(self, scf_done=False, nscf_done=False, data=True):
         progress = {kind: dict(input=str(self.root / filename), run_root=str(self.root),
-                    completed=done, data_present=data, output=str(self.root / (kind + '.out')) if done else None)
+                    completed=done, data_present=data, data_verified=done and data,
+                    output=str(self.root / (kind + '.out')) if done else None)
                     for kind, filename, done in [('scf', 'original.scf.in', scf_done),
                                                 ('nscf', 'old mesh.in', nscf_done)]}
         return '\n'.join(new_model_lines(

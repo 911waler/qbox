@@ -21,7 +21,7 @@ classifiers = [
 # QE/MPI executables, Multiwfn and pseudopotentials are installed separately.
 [project.optional-dependencies]
 analysis = ["numpy", "matplotlib", "scipy", "seekpath"]
-structure = ["pymatgen", "ase"]
+structure = ["pymatgen", "ase", "spglib>=2"]
 
 [project.scripts]
 qbox = "qbox.cli:main"

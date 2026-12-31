@@ -15,6 +15,8 @@ import os
 import tempfile
 from itertools import product
 
+from .lattice_math import determinant, dual_basis
+
 QE_BACKEND_POSITION_TOLERANCE_ANGSTROM = 2e-6
 # Symmetry operations amplify the last decimal of rounded special positions
 # (e.g. 0.33333333, 0.66666667). Apply this fractional tolerance only within
@@ -75,9 +77,7 @@ def validate_geometry(lattice, positions):
         raise ValueError('cell must have three complete vectors')
     if not all(math.isfinite(v) for row in lattice for v in row):
         raise ValueError('cell must be finite')
-    a,b,c = lattice
-    det = (a[0]*(b[1]*c[2]-b[2]*c[1])-a[1]*(b[0]*c[2]-b[2]*c[0])
-           +a[2]*(b[0]*c[1]-b[1]*c[0]))
+    det = determinant(lattice)
     lengths = [math.sqrt(sum(v*v for v in row)) for row in lattice]
     if any(v <= 0 for v in lengths) or abs(det) <= 1e-12*math.prod(lengths):
         raise ValueError('cell is singular or has zero volume')
@@ -102,15 +102,10 @@ def check_conversion(lattice, labels, positions, result, *, cartesian_tolerance=
             after = sum(x*y for x,y in zip(result.lattice[i],result.lattice[j]))
             if not math.isclose(before,after,rel_tol=1e-8,abs_tol=1e-8):
                 raise ValueError('structure conversion changed the lattice metric')
-    def cross(a,b):
-        return (a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0])
     if cartesian_tolerance is not None:
         if not math.isfinite(cartesian_tolerance) or cartesian_tolerance<=0:
             raise ValueError('Cartesian coordinate tolerance must be finite and positive')
-        a,b,c = result.lattice
-        volume = sum(x*y for x,y in zip(a,cross(b,c)))
-        dual_norms = [math.sqrt(sum(v*v for v in row))/abs(volume)
-                      for row in (cross(b,c),cross(c,a),cross(a,b))]
+        dual_norms = [math.hypot(*axis) for axis in dual_basis(result.lattice)]
 
     def matching_position(position,other):
         delta = [x-y for x,y in zip(position,other)]
@@ -142,14 +137,14 @@ def check_conversion(lattice, labels, positions, result, *, cartesian_tolerance=
         unused.remove(found)
 
 
-def poscar_has_species_labels(path):
-    """Whether a POSCAR uses explicit species beyond bare element names.
-
-    ASE and pymatgen normalize these into chemical elements when reading;
-    use the label-preserving ordered converter for this supported case.
-    """
-    rows = [line.strip() for line in Path(path).read_text(encoding='utf-8').splitlines() if line.strip()]
-    return len(rows)>5 and any(value not in ELEMENTS for value in rows[5].split())
+def poscar_requires_ordered_reader(path):
+    """Use one scaling implementation across backends for nontrivial POSCARs."""
+    rows = Path(path).read_text(encoding='utf-8').splitlines()
+    if len(rows) < 6:
+        raise ValueError("POSCAR/VASP 文件过短")
+    scale = rows[1].partition('!')[0].partition('#')[0].split()
+    return (len(scale) != 1 or scale[0].startswith('-') or 'd' in scale[0].lower()
+            or any(value not in ELEMENTS for value in rows[5].split()))
 
 
 class _Token(str):
@@ -228,49 +223,130 @@ def _first_block(path):
     return data, loops, tokens[start][5:], len(blocks)
 
 
-def _operations(data):
-    symkeys = ('_space_group_symop_operation_xyz', '_space_group_symop_operation_xyz_',
-               '_symmetry_equiv_pos_as_xyz', '_symmetry_equiv_pos_as_xyz_')
-    keys = [key for key in symkeys if key in data]
-    names = [data[key] for key in ('_space_group_name_h-m_alt','_symmetry_space_group_name_h-m') if key in data]
-    ids = [data[key] for key in ('_space_group_it_number','_symmetry_int_tables_number') if key in data]
-    declared = bool(keys or names or ids)
-    identity = lambda position: list(position)
-    if keys:
-        values = data[keys[0]]
-        values = values if isinstance(values,list) else [values]
-        if not values:
-            raise ValueError('CIF symmetry operation loop is empty')
-        # P1 needs no optional package. Never interpret an invalid symop as P1.
-        if all(re.sub(r'\s+', '', value).lower() == 'x,y,z' for value in values):
-            return [identity], declared
-        try:
-            from pymatgen.core.operations import SymmOp
-            import numpy as np
-        except ImportError as exc:
-            raise ValueError('non-P1 CIF symmetry requires optional pymatgen') from exc
-        operations = []
-        for value in values:
-            if len(value.split(',')) != 3 or not re.fullmatch(r'[xyzXYZ0-9+\-*/.,\s]+',value):
-                raise ValueError(f'invalid CIF symmetry operation {value!r}')
-            operation = SymmOp.from_xyz_str(value)
-            determinant = float(np.linalg.det(operation.rotation_matrix))
-            if not math.isfinite(determinant) or abs(abs(determinant)-1)>1e-10:
-                raise ValueError(f'invalid CIF symmetry rotation {value!r}')
-            operations.append(operation.operate)
-        return operations, declared
-    if not declared or (all(str(value).replace(' ','').upper() in ('P1','1') for value in names)
-                        and all(number(value)==1 for value in ids)):
-        return [identity], declared
+def _operations(data, lattice):
+    """Resolve the declared setting. An incomplete operator list cannot imply P1."""
+    def fields(*keys):
+        values = [data[key] for key in keys if key in data]
+        if any(isinstance(v, list) for v in values):
+            raise ValueError('space-group declarations must be scalar')
+        return [str(v).strip() for v in values if v not in ('?', '.')]
+
+    def hall_symbol(value):
+        # Spaces separate generators in Hall notation, e.g. P 32 versus P 3 2.
+        return ' '.join(value.replace('−', '-').split())
+
+    halls = {hall_symbol(v) for v in fields('_space_group_name_hall', '_symmetry_space_group_name_hall',
+                                           '_space_group.name_hall')}
+    names = fields('_space_group_name_h-m_alt', '_symmetry_space_group_name_h-m',
+                   '_space_group_name_h-m_full', '_space_group.name_h-m_alt')
+    ids = {number(v) for v in fields('_space_group_it_number', '_symmetry_int_tables_number',
+                                     '_space_group.it_number')}
+    if any(not v.is_integer() or not 1 <= v <= 230 for v in ids) or len(ids) > 1 or len(halls) > 1:
+        raise ValueError('invalid or conflicting CIF space-group declarations')
+    keys = [key for key in ('_space_group_symop_operation_xyz', '_space_group_symop_operation_xyz_',
+                            '_symmetry_equiv_pos_as_xyz', '_symmetry_equiv_pos_as_xyz_',
+                            '_space_group_symop.operation_xyz') if key in data]
+    if len(keys) > 1:
+        raise ValueError('multiple CIF symmetry operation tables are ambiguous')
+    values = data[keys[0]] if keys else []
+    if not isinstance(values, list):
+        values = [values]
+    if keys and not values:
+        raise ValueError('CIF symmetry operation loop is empty')
+    declared = bool(keys or names or ids or halls)
+    identity_only = all(re.sub(r'\s+', '', v).lower() == 'x,y,z' for v in values)
+    if (identity_only and all(name.replace(' ', '').upper() in ('P1', '1') for name in names)
+            and ids <= {1} and halls <= {'P 1', 'P1'}):
+        return [lambda position: list(position)], declared
+    if values and identity_only:
+        raise ValueError('CIF 声明非 P1 空间群，但操作表只有恒等操作，无法确认晶胞完整性')
     try:
+        import numpy as np
+        import spglib
+        from pymatgen.core.operations import SymmOp
         from pymatgen.symmetry.groups import SpaceGroup
     except ImportError as exc:
-        raise ValueError('CIF space-group expansion requires optional pymatgen') from exc
-    try:
-        group = SpaceGroup(names[0]) if names else SpaceGroup.from_int_number(int(number(ids[0])))
-    except Exception as exc:
-        raise ValueError('invalid or unsupported CIF space group') from exc
-    return [op.operate for op in group.symmetry_ops], declared
+        raise ValueError('non-P1 CIF symmetry requires optional pymatgen and spglib') from exc
+
+    def attr(record, key):
+        return getattr(record, key) if hasattr(record, key) else record[key]
+
+    group = None
+    for name in names:
+        try:
+            candidate = SpaceGroup(name)
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ValueError(f'unsupported CIF H-M symbol {name!r}') from exc
+        ids.add(candidate.int_number)
+        group = group or candidate
+    hall_ops = None
+    if halls:
+        symbol = next(iter(halls))
+        for index in range(1, 531):
+            record = spglib.get_spacegroup_type(index)
+            if record is not None and hall_symbol(attr(record, 'hall_symbol')) == symbol:
+                ids.add(attr(record, 'number'))
+                table = spglib.get_symmetry_from_database(index)
+                if table is not None:
+                    hall_ops = [SymmOp.from_rotation_and_translation(r, t)
+                                for r, t in zip(table['rotations'], table['translations'])]
+                break
+        if not hall_ops:
+            raise ValueError(f'无法确认 CIF Hall 符号 {symbol!r} 所指定的晶轴和原点')
+    if len(ids) > 1:
+        raise ValueError('CIF Hall、H-M 或国际空间群编号相互冲突')
+    if not values:
+        if hall_ops is not None:
+            operations = hall_ops
+        else:
+            group = group or SpaceGroup.from_int_number(int(next(iter(ids))))
+            operations = list(group.symmetry_ops)
+    else:
+        operations = []
+        for value in values:
+            if len(value.split(',')) != 3 or not re.fullmatch(r'[xyzXYZ0-9+\-*/.,\s]+', value):
+                raise ValueError(f'invalid CIF symmetry operation {value!r}')
+            op = SymmOp.from_xyz_str(value)
+            rotation = op.rotation_matrix
+            if (not np.isfinite(op.affine_matrix).all()
+                    or not np.allclose(rotation, np.rint(rotation), rtol=0, atol=1e-9)
+                    or abs(abs(np.linalg.det(rotation))-1) > 1e-9):
+                raise ValueError(f'invalid CIF symmetry rotation {value!r}')
+            operations.append(op)
+
+        def key(op):
+            return tuple(np.rint(op.rotation_matrix).flat), tuple(np.round(op.translation_vector % 1, 7) % 1)
+
+        unique = {key(op) for op in operations}
+        if (len(unique) != len(operations) or key(SymmOp.from_xyz_str('x,y,z')) not in unique
+                or len(unique) > 192):
+            raise ValueError('CIF 对称操作重复、缺少恒等变换或超过常规晶胞操作数')
+        if hall_ops is not None:
+            if unique != {key(op) for op in hall_ops}:
+                raise ValueError('CIF 对称操作表与 Hall 指定的晶轴或原点不符')
+        else:
+            # The group number alone does not specify the origin or setting.
+            if not hasattr(spglib, 'get_spacegroup_type_from_symmetry'):
+                raise ValueError('核实 CIF 对称操作需要 spglib >= 2')
+            record = spglib.get_spacegroup_type_from_symmetry(
+                np.rint([op.rotation_matrix for op in operations]).astype(np.intc),
+                [op.translation_vector for op in operations], lattice)
+            if record is None or (ids and attr(record, 'number') not in ids):
+                raise ValueError('CIF 对称操作不完整或与声明的空间群不一致')
+            expected = spglib.get_symmetry_from_database(attr(record, 'hall_number'))
+            if expected is None or len(expected['rotations']) != len(operations):
+                raise ValueError('CIF 操作数量与识别出的空间群设置不符，请提供准确的 Hall 符号')
+    # A group number alone can imply an axis setting incompatible with this
+    # particular cell (monoclinic unique axes, hexagonal/rhombohedral etc.).
+    basis = np.asarray(lattice, dtype=float)
+    metric = basis @ basis.T
+    lengths = np.sqrt(np.diag(metric))
+    tolerance = 2e-4 * np.outer(lengths, lengths)
+    for op in operations:
+        rotation = op.rotation_matrix
+        if np.any(np.abs(rotation.T @ metric @ rotation - metric) > tolerance):
+            raise ValueError('CIF 空间群操作不保持当前晶胞度量，请检查晶轴设置、角度及 Hall 符号')
+    return [op.operate for op in operations], declared
 
 
 def load_ordered_cif(path, *, require_symmetry=False):
@@ -318,7 +394,7 @@ def load_ordered_cif(path, *, require_symmetry=False):
     occupancy = data.get('_atom_site_occupancy', ['1']*len(positions))
     if not isinstance(occupancy,list) or len(occupancy)!=len(positions) or any(number(value)!=1 for value in occupancy):
         raise ValueError('CIF requires full finite ordered site occupancy of 1')
-    operations, declared = _operations(data)
+    operations, declared = _operations(data, lattice)
     if require_symmetry and not declared:
         raise ValueError('CIF symmetry is missing; declare P1 explicitly')
     output, outlabels, outelements, sources, mapping = [],[],[],[],[]

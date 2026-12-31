@@ -136,7 +136,7 @@ def _check_cif(scf, cif_file):
 
 def generate_phonon_path(scf_file: str | Path, cif_file: str | Path | None = None,
                         *, dimension: int = 3, periodic_axis: int = 3,
-                        points_per_segment: int = 20) -> dict:
+                        points_per_segment: int = 20, one_dim_asr: bool = True) -> dict:
     """Generate a JSON-safe explicit q path and the metadata needed to plot it.
 
     ``points_per_segment`` includes both endpoints; an extra interior sample
@@ -172,34 +172,23 @@ def generate_phonon_path(scf_file: str | Path, cif_file: str | Path | None = Non
         import seekpath
     except ImportError as exc:
         raise ValueError('automatic phonon paths require the optional numpy and seekpath dependencies') from exc
-    from qbox.io.phonon_inputs import load_scf
+    from qbox.io.phonon_inputs import check_axis_geometry, load_scf
+    from .qe_lattice import alat_angstrom
+    from .phonon_provenance import structure_digest
     scf = load_scf(scf_file)
     if not scf.cell or not scf.atoms:
         raise ValueError('SCF input must define a complete cell and atomic positions')
     if cif_file is not None:
         _check_cif(scf, cif_file)
     cell = np.asarray(scf.cell, dtype=float)
-    # QE Modules/cell_base.f90 chooses the supplied alat, or the length of
-    # the first vector for explicit bohr/angstrom CELL_PARAMETERS.
-    from qbox.io.qe_lattice import BOHR_ANGSTROM
-    alat = scf.get('system','a')
-    if alat is None:
-        celldm = scf.get('system','celldm(1)')
-        alat = float(celldm)*BOHR_ANGSTROM if celldm is not None else float(np.linalg.norm(cell[0]))
+    alat = alat_angstrom(scf.namelists['system'], scf.cell)
     coordinates = np.asarray([position for _, position in scf.atoms], dtype=float)
     labels = [label for label, _ in scf.atoms]
     types = {label:index+1 for index,label in enumerate(dict.fromkeys(labels))}
     magnetic = (scf.get('system','nspin',1) != 1 or scf.get('system','noncolin',False)
                 or scf.get('system','lspinorb',False))
     notes = []
-    if dimension == 1:
-        axis = periodic_axis-1
-        row = cell[axis]
-        if any(abs(row[i])>1e-8*np.linalg.norm(row) for i in range(3) if i!=axis):
-            raise ValueError('1D periodic vector must align with its corresponding Cartesian axis for one-dim ASR')
-        if any(abs(np.dot(row,cell[i]))>1e-8*np.linalg.norm(row)*np.linalg.norm(cell[i])
-               for i in range(3) if i!=axis):
-            raise ValueError('1D periodic vector must be perpendicular (orthogonal) to the nonperiodic cell vectors')
+    check_axis_geometry(scf, dimension, periodic_axis, one_dim_asr=one_dim_asr)
     with warnings.catch_warnings(record=True) as emitted:
         warnings.simplefilter('ignore', DeprecationWarning)
         data = seekpath.get_path_orig_cell((cell, coordinates, [types[label] for label in labels]),
@@ -225,12 +214,6 @@ def generate_phonon_path(scf_file: str | Path, cif_file: str | Path | None = Non
         notes.append(f'1D path: Gamma to q{periodic_axis}=0.5 uses the actual SCF first Brillouin zone; a longitudinal supercell folds phonons into this smaller zone.')
     elif dimension == 2:
         axis = periodic_axis-1
-        for other in range(3):
-            if other == axis:
-                continue
-            cosine = np.dot(cell[axis],cell[other]) / (np.linalg.norm(cell[axis])*np.linalg.norm(cell[other]))
-            if abs(cosine)>1e-8:
-                raise ValueError('2D nonperiodic cell vector must be perpendicular (orthogonal) to the periodic plane')
         paths = [(a,b) for a,b in paths if abs(point_coords[a][axis])<1e-8 and abs(point_coords[b][axis])<1e-8]
         in_plane = [point_coords[label] for pair in paths for label in pair]
         if not in_plane or np.linalg.matrix_rank(np.asarray(in_plane),tol=1e-8)<2:
@@ -241,7 +224,8 @@ def generate_phonon_path(scf_file: str | Path, cif_file: str | Path | None = Non
         notes.append(f'2D path: only complete SeeK-path segments in q{periodic_axis}=0 are retained; nonperiodic axis was explicitly selected.')
     if not paths:
         raise ValueError('SeeK-path returned no phonon path segments')
-    reciprocal = 2*np.pi*np.linalg.inv(cell).T
+    inverse_transpose = np.linalg.inv(cell).T
+    reciprocal = 2*np.pi*inverse_transpose
     qpoints, output_labels, segments, guards, distances = [], [], [], [], []
     cumulative = 0.
 
@@ -275,8 +259,16 @@ def generate_phonon_path(scf_file: str | Path, cif_file: str | Path | None = Non
         cumulative += length
     if guards:
         notes.append('Extra Gamma guard rows isolate MATDYN nonanalytic limits. Plot only the segments metadata; do not connect every output row.')
-    return {'coordinate_system':'crystal','q_in_cryst_coord':True,'q_in_band_form':False,
-            'qpoints':qpoints,'qpoints_matdyn':(np.asarray(qpoints)@np.linalg.inv(cell).T*alat).tolist(),
+    from .matdyn import GP_BRANCHES
+    if 3 * scf.nat > GP_BRANCHES:
+        notes.append(f'3N={3 * scf.nat} 超过 QE 7.5 .freq.gp 单行的 {GP_BRANCHES} 个频率。'
+                     '请保留配套原生 .freq，绘图时将优先使用它。')
+    if max(3 * scf.nat, len(qpoints)) > 9999:
+        notes.append(f'3N={3 * scf.nat}，含保护点的 nq={len(qpoints)}。超过 9999 的计数在 .freq 头部'
+                     '会写成 ****，请保留 .path.json 以恢复计数。')
+    return {'structure_sha256': structure_digest(scf),
+            'coordinate_system':'crystal','q_in_cryst_coord':True,'q_in_band_form':False,
+            'qpoints':qpoints,'qpoints_matdyn':(np.asarray(qpoints)@inverse_transpose*alat).tolist(),
             'alat_angstrom':float(alat),'labels':output_labels,'segments':segments,
             'breaks':[segment['start'] for segment in segments[1:]],
             'guard_indices':guards,'distances':distances,'warnings':list(dict.fromkeys(notes)),

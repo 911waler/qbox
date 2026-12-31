@@ -11,15 +11,10 @@ prepare_md() {
     atmtype[1]=H; atmtype[2]=O
     kpmesh=gamma; pseudolib=SSSP; md_time_ps=5; md_timestep_fs=0.25
     md_fix_bottom=NO; md_use_atomic_velocities=YES
-    qe_md_pseudo_dir() { echo /mock/SSSP; }
-    qe_md_pseudo_file() { echo "${atm[$1]}.UPF"; }
+    write_water_upfs || return 1
+    pseudo_dir_by_lib() { printf '%s\n' './mock/SSSP'; }
+    pseudo_file_by_lib() { printf '%s.UPF\n' "${atm[$2]}"; }
     default_cutoffs_from_pseudos() { echo '45 400'; }
-    qe_estimate_nelec_from_current_pwin_context() { echo 10; }
-    # This test isolates staging/velocity behavior; species validation has its own suite.
-    qe_validate_selected_species() {
-        QE_VALIDATED_SPECIES_MASS=([1]=1.008 [2]=15.999)
-        QE_VALIDATED_SPECIES_PSEUDO=([1]=H.UPF [2]=O.UPF)
-    }
 }
 test_velocities_reach_staged_md() {
     cd "$(new_sandbox)" || return 1

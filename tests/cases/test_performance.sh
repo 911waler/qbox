@@ -134,22 +134,16 @@ test_md_writer_uses_cached_rows_and_keeps_golden() {
         pseudolib=SSSP
         md_time_ps=5
         md_timestep_fs=0.25
-        md_fix_bottom=YES
-        md_use_atomic_velocities=YES
+        md_fix_bottom=NO
+        md_use_atomic_velocities=NO
         # Production does not enable nounset; preserve that shell mode while
         # exercising the historical sparse element arrays.
         set +u
-        qe_md_pseudo_dir() { printf '%s\n' '/mock/SSSP'; }
-        qe_md_pseudo_file() { printf '%s.UPF\n' "${atm[$1]}"; }
-        default_cutoffs_from_pseudos() { printf '%s\n' '45 400'; }
-        qe_estimate_nelec_from_current_pwin_context() { printf '%s\n' '10'; }
-
+        write_water_upfs || exit 1
+        pseudo_dir_by_lib() { printf '%s\n' './mock/SSSP'; }
+        pseudo_file_by_lib() { printf '%s.UPF\n' "${atm[$2]}"; }
+        default_cutoffs_from_pseudos() { echo '45 400'; }
         : > "$QBOX_PROCESS_LOG"
-        # Isolate writer/staging tests from the separately tested UPF validation.
-        qe_validate_selected_species() {
-            QE_VALIDATED_SPECIES_MASS=([1]=1.008 [2]=15.999)
-            QE_VALIDATED_SPECIES_PSEUDO=([1]=H.UPF [2]=O.UPF)
-        }
         qe_generate_md_input >/dev/null || exit 1
         assert_eq 0 "$(invocation_count sed)" 'MD generation started sed for structure rows' || exit 1
         assert_eq 0 "$(invocation_count sort)" 'MD generation unexpectedly started sort' || exit 1
@@ -158,6 +152,7 @@ test_md_writer_uses_cached_rows_and_keeps_golden() {
         # Two scalar MD conversions plus the existing odd-electron predicate;
         # none scales with the number of cell or atom rows.
         [ "$awk_count" -le 3 ] || { fail "MD generation started $awk_count awk processes"; exit 1; }
+        normalize_water_dir "$sandbox/water.md.in" || return 1
         assert_file_equals "$PROJECT_ROOT/tests/fixtures/expected/md/water.md.in" \
             "$sandbox/water.md.in" 'MD output changed while removing row processes' || exit 1
         qe_release_structure_context || exit 1
@@ -184,21 +179,29 @@ test_cluster_mass_is_aggregated_once_and_velocity_is_exact() {
         cv_energy=200
         cv_direction='0 0 -1'
         mkdir "$sandbox/work"
+        eval "$(declare -f qbox_python | sed '1s/qbox_python/cluster_test_python/')"
+        qbox_python() {
+            if [ "$2" = qbox.io.md_velocities ] && [ "$3" = create ]; then
+                printf '%s\n' "$5" >>"$sandbox/mass-passes"
+            fi
+            cluster_test_python "$@"
+        }
+        : > "$QBOX_PROCESS_LOG"
         qe_cluster_generate_velocities "$sandbox/work" >/dev/null || exit 1
-
-        assert_eq 4 "$(invocation_count awk)" \
-            'cluster velocity generation did not use one mass aggregation plus three fixed awk passes' || exit 1
-        assert_eq 1 "$(count_lines_containing "$sandbox/work/masses")" \
-            'cluster masses were not aggregated from the temp-dir masses file exactly once' || exit 1
-        assert_no_invocations sed sort bc || exit 1
-        expected="$sandbox/velocities.expected"
-        printf '%s\n' \
-            'ATOMIC_VELOCITIES a.u.' \
-            'H        0.000000000     0.000000000    -0.021157165' \
-            'H        0.000000000     0.000000000    -0.021157165' \
-            'O        0.000000000     0.000000000    -0.021157165' > "$expected"
-        assert_file_equals "$expected" "$sandbox/ATOMICs_VELOCITIES" \
-            'cluster velocity output changed' || exit 1
+        assert_eq "$sandbox/work/masses" "$(cat "$sandbox/mass-passes")" || exit 1
+        assert_no_invocations awk sed sort bc || exit 1
+        "$QBOX_PYTHON" - <<'PY_VELOCITIES'
+from pathlib import Path
+rows = Path('ATOMICs_VELOCITIES').read_text().splitlines()
+assert rows[0].startswith('ATOMIC_VELOCITIES a.u.') and '"target_eV":200' in rows[0]
+values = [line.split() for line in rows[1:]]
+assert [r[0] for r in values] == ['H', 'H', 'O']
+assert all(float(x) == float(y) == 0 and float(z) < 0 for _, x, y, z in values)
+assert len({r[3] for r in values}) == 1
+mass = 18.015 * 1.66053906660e-27 / (2 * 9.1093837015e-31)
+energy = mass * float(values[0][3])**2 / 2 * 13.605693122994
+assert abs(energy - 200) < 1e-8, energy
+PY_VELOCITIES
     )
 }
 

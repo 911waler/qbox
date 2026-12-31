@@ -25,6 +25,7 @@ function run_qe_scf_calculation (){
 		return 1
 	fi
 
+	qbox_python -m qbox.io.execution stage "$scf_input" scf || return 1
 	if ! recalc_completed=`qe_ask_recalculate_scf_completed "$calc_prefix"`; then
 		return 1
 	fi
@@ -52,8 +53,7 @@ function run_qe_scf_calculation (){
 
 		echo
 		echo " 开始 SCF 计算：${scf_command}"
-		qe_run_stage scf_status . scf.out qe_output_success scf.out -- \
-			mpirun -np "$pw_threads" pw.x -in "$scf_input"
+		qe_run_pw_stage scf_status . scf.out "$pw_threads" "$scf_input" "$calc_prefix" scf
 		stage_rc=$?
 		case "$stage_rc" in 0|1) ;; *) return "$stage_rc" ;; esac
 	fi
@@ -69,11 +69,18 @@ function run_qe_scf_calculation (){
 	[ "$scf_status" != "failed" ]
 }
 
+function qe_bandsx_channel_success (){
+	local stem="BAND/$1"
+	qe_output_success "$stem.out" && [ -s "$stem.dat.gnu" ] &&
+		[ ! BAND/band.out -nt "$stem.out" ] && [ ! "$stem.in" -nt "$stem.out" ] &&
+		[ ! BAND/band.out -nt "$stem.dat.gnu" ] && [ ! "$stem.in" -nt "$stem.dat.gnu" ]
+}
+
 function run_qe_band_calculation (){
 	local calc_prefix pw_threads bands_threads scf_input pw_band_input bandsx_input
 	local scf_run_status pw_band_run_status bands_run_status
 	local scf_command pw_band_command bands_command
-	local band_zero_reference
+	local band_zero_reference band_stems stem band_results
 	local recalc_completed all_band_steps_done stage_rc
 
 	echo
@@ -102,6 +109,13 @@ function run_qe_band_calculation (){
 		return 1
 	fi
 
+	qbox_python -m qbox.io.execution pair "$scf_input" "$pw_band_input" bands || return 1
+	band_stems=$(qbox_python -m qbox.io.band_sources prepare "$pw_band_input" "$bandsx_input") || return 1
+	band_results="BAND/bands.out 和 BAND/bands.dat.gnu"
+	if [ "$band_stems" = "bands.up bands.down" ]; then
+		band_results="BAND/bands.up 和 BAND/bands.down 的两组日志与数据"
+		echo ' 共线双自旋计算将分别运行 spin_component=1、2，并输出两张图。'
+	fi
 	if ! recalc_completed=`qe_ask_recalculate_band_completed "$calc_prefix"`; then
 		return 1
 	fi
@@ -113,7 +127,7 @@ function run_qe_band_calculation (){
 	if [ "$all_band_steps_done" == "1" ]; then
 		scf_command="跳过：已有成功的 scf.out 和 tmp/${calc_prefix}.save"
 		pw_band_command="跳过：已有成功的 BAND/band.out"
-		bands_command="跳过：已有成功的 BAND/bands.out 和 BAND/bands.dat.gnu"
+		bands_command="跳过：已有成功的 ${band_results}"
 	else
 		qe_ensure_runtime_for mpirun pw.x bands.x || {
 			echo ' 错误：QE 运行环境未通过检查，已停止能带计算。'
@@ -125,7 +139,10 @@ function run_qe_band_calculation (){
 		bands_threads=`qe_prompt_positive_int ' 请输入 bands.x 使用的 MPI 进程数 N2。' "$mpi_resources"` || return $?
 		scf_command="mpirun -np ${pw_threads} pw.x -in ${scf_input} 2>&1 | tee scf.out"
 		pw_band_command="mpirun -np ${pw_threads} pw.x -in ${pw_band_input} 2>&1 | tee BAND/band.out"
-		bands_command="mpirun -np ${bands_threads} bands.x -in ${bandsx_input} 2>&1 | tee BAND/bands.out"
+		bands_command=""
+		for stem in $band_stems; do
+			bands_command+="${bands_command:+ && }mpirun -np ${bands_threads} bands.x -in BAND/${stem}.in 2>&1 | tee BAND/${stem}.out"
+		done
 	fi
 
 	echo
@@ -134,14 +151,13 @@ function run_qe_band_calculation (){
 		scf_run_status="skipped"
 	else
 		echo " 开始 SCF 计算：${scf_command}"
-		qe_run_stage scf_run_status . scf.out qe_output_success scf.out -- \
-			mpirun -np "$pw_threads" pw.x -in "$scf_input"
+		qe_run_pw_stage scf_run_status . scf.out "$pw_threads" "$scf_input" "$calc_prefix" scf
 		stage_rc=$?
 		case "$stage_rc" in 0|1) ;; *) return "$stage_rc" ;; esac
 	fi
 
 	echo
-	if [ "$recalc_completed" == "no" ] && qe_band_pw_output_success "$calc_prefix"; then
+	if [ "$scf_run_status" == "skipped" ] && qe_band_pw_output_success "$calc_prefix"; then
 		echo " 跳过 pw.x bands 计算：已有成功的 BAND/band.out。"
 		pw_band_run_status="skipped"
 	elif [ "$scf_run_status" == "failed" ]; then
@@ -150,36 +166,38 @@ function run_qe_band_calculation (){
 	else
 		echo " 开始 pw.x bands 计算：${pw_band_command}"
 		# Relative outdir/pseudo_dir paths are anchored to the SCF project directory.
-		qe_run_stage pw_band_run_status . BAND/band.out qe_output_success BAND/band.out -- \
-			mpirun -np "$pw_threads" pw.x -in "$pw_band_input"
+		qe_run_pw_stage pw_band_run_status . BAND/band.out "$pw_threads" "$pw_band_input" "$calc_prefix" bands
 		stage_rc=$?
 		case "$stage_rc" in 0|1) ;; *) return "$stage_rc" ;; esac
 	fi
 
 	echo
-	if [ "$recalc_completed" == "no" ] && qe_bandsx_output_success; then
-		echo " 跳过 bands.x 计算：已有成功的 BAND/bands.out 和 BAND/bands.dat.gnu。"
+	if [ "$pw_band_run_status" == "skipped" ] && qe_bandsx_output_success; then
+		echo " 跳过 bands.x 计算：已有成功的 ${band_results}。"
 		bands_run_status="skipped"
 	elif [ "$pw_band_run_status" == "failed" ]; then
 		echo " 跳过 bands.x 计算：pw.x bands 失败。"
 		bands_run_status="failed"
 	else
 		echo " 开始 bands.x 计算：${bands_command}"
-		qe_run_stage bands_run_status . BAND/bands.out qe_output_success BAND/bands.out -- \
-			mpirun -np "$bands_threads" bands.x -in "$bandsx_input"
-		stage_rc=$?
-		case "$stage_rc" in 0|1) ;; *) return "$stage_rc" ;; esac
+		for stem in $band_stems; do
+			qe_backup_input "BAND/$stem.dat.gnu" || return 1
+			qe_run_stage bands_run_status . "BAND/$stem.out" qe_bandsx_channel_success "$stem" -- \
+				mpirun -np "$bands_threads" bands.x -in "BAND/$stem.in"
+			stage_rc=$?
+			case "$stage_rc" in 0) ;; 1) break ;; *) return "$stage_rc" ;; esac
+		done
+		if [ "$bands_run_status" = success ]; then
+			qbox_python -m qbox.io.band_sources record "$pw_band_input" || return 1
+		fi
 	fi
 
 	if [ "$bands_run_status" != "failed" ]; then
 		echo
 		echo ' 开始自动绘制 QE 能带图。'
-		if [ -f "BAND/bands.dat.gnu" ]; then
-			band_zero_reference=`QE_ENERGY_REFERENCE_TIMEOUT=30 QE_ENERGY_REFERENCE_DEFAULT_CHOICE=1 qe_prompt_energy_reference "能带图"` || return $?
-			qe_embedded_plot_band -i BAND/bands.dat.gnu -o "BAND/${calc_prefix}_band_structure_${band_zero_reference}" --band-input "$pw_band_input" --bands-output BAND/bands.out --zero-reference "$band_zero_reference"
-		else
-			echo " 警告：未找到 BAND/bands.dat.gnu，跳过绘图。"
-		fi
+		band_zero_reference=`QE_ENERGY_REFERENCE_TIMEOUT=30 QE_ENERGY_REFERENCE_DEFAULT_CHOICE=1 qe_prompt_energy_reference "能带图"` || return $?
+		qe_embedded_plot_band -i BAND/bands.dat.gnu --all-channels -o "BAND/${calc_prefix}_band_structure_${band_zero_reference}" \
+			--band-input "$pw_band_input" --zero-reference "$band_zero_reference" || { echo " 错误：能带绘图失败。" >&2; return 1; }
 	fi
 
 	echo

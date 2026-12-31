@@ -23,6 +23,7 @@ def main(argv=None):
         raise SystemExit("原胞高对称路径 K 点间距必须是正数")
     output = pathlib.Path(output_text)
     from qbox.io.cif_structure import load_ordered_cif
+    from qbox.io.file_records import digest
     def read_ordered(path):
         source = load_ordered_cif(path)
         return Structure(source.lattice, source.elements, source.positions), source.labels
@@ -172,6 +173,7 @@ def main(argv=None):
         "primitive_cif": pathlib.Path(primitive_path).name,
         "pristine_supercell_cif": pathlib.Path(supercell_path).name,
         "defect_supercell_cif": pathlib.Path(defect_path).name,
+        "defect_sha256": digest(pathlib.Path(defect_path)),
         "M_rows": m.tolist(),
         "SC_for_unfold": m.tolist(),
         "det_M": det,

@@ -8,13 +8,14 @@
    tstress         = .false.
    disk_io         = 'low'
    nstep           = 20000
-   dt              = 5.167672
+   dt              = 5.167671666897723
  /
 
  &SYSTEM
    ibrav           = 0
    nat             = 3
    ntyp            = 2
+   nosym           = .true.
    ecutwfc         = 45
    ecutrho         = 400
    input_dft       = 'PBE'
@@ -37,7 +38,7 @@
 
  &IONS
    ion_dynamics     = 'verlet'
-   ion_velocities   = 'from_input'
+   ion_velocities   = 'default'
    ion_temperature  = 'not_controlled'
  /
 
@@ -51,13 +52,8 @@
      0.0000000000    0.0000000000    10.0000000000
 
  ATOMIC_POSITIONS angstrom
-    O      5.0000000000    5.0000000000    5.0000000000   0 0 0
-    H      5.5700000000    5.0000000000    5.0000000000   0 0 0
-    H      4.8100000000    5.5400000000    5.0000000000   0 0 0
-
- ATOMIC_VELOCITIES a.u.
-    O    0.000000000    0.000000000    0.000000000
-    H    0.000000000    0.000000000    0.000000000
-    H    0.000000000    0.000000000    0.000000000
+    O      5.0000000000    5.0000000000    5.0000000000
+    H      5.5700000000    5.0000000000    5.0000000000
+    H      4.8100000000    5.5400000000    5.0000000000
 
  K_POINTS gamma

@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Keep the original project as the working directory for relative pseudo_dir.
 function qe_fatband_output_success (){
-    qe_output_success "$1" && ! grep -Eq 'convergence NOT achieved|eigenvalues not converged' "$1"
+    qe_output_success "$1"
 }
 
 function run_qe_fatband_calculation (){
     local source_file="${fname1:-}" calc_prefix directory structure scf_input
     local pdos="${QBOX_FATBAND_PDOS:-0}" soc="${QBOX_FATBAND_SOC:-}" interactive=0 choice
+    local soc_dir="${QBOX_SOC_PSEUDO_DIR:-}"
     local processes="${QBOX_FATBAND_NP:-}"
-    local bands_input="${QBOX_FATBAND_BANDS:-}" candidate
+    local bands_input="${QBOX_FATBAND_BANDS:-}" candidate auto_bands=0
 
     if [ -z "$source_file" ]; then
         qe_read_field source_file ' 请输入 SCF 输入文件或 CIF 文件名。' || return $?
@@ -21,6 +22,7 @@ function run_qe_fatband_calculation (){
                          "$calc_prefix.bands.in" "$calc_prefix.band.in"; do
             if [ -f "$candidate" ]; then
                 bands_input="$candidate"
+                auto_bands=1
                 break
             fi
         done
@@ -64,18 +66,28 @@ function run_qe_fatband_calculation (){
     mkdir -p FATBAND || return 1
     directory="FATBAND/$calc_prefix"
     if ! mkdir -- "$directory" 2>/dev/null; then
+        echo " 已有 $directory，保留原文件，本次使用带独立后缀的新目录。"
         directory="$(mktemp -d -- "$directory.XXXXXXXX")" || return 1
     fi
     echo " Fatband 工作目录：$directory"
     scf_input="$source_file"
     if [[ "${source_file,,}" == *.cif ]]; then
         structure="$(readlink -f -- "$source_file")" || return 1
-        (cd "$directory" && QE_GENERATE_PWIN_COMPACT=1 \
-            qe_generate_pwin_for_task "$calc_prefix" energy "$calc_prefix.scf.in" "$structure") || return 1
+        (
+            if [ "$soc" = on ] || [ "$soc" = both ]; then
+                PWIN_DEFAULT_PSEUDOLIB=SOC
+                PWIN_SOC_PROJECT="$PWD"
+                PWIN_SOC_INTERACTIVE="$interactive"
+            fi
+            cd "$directory" || exit 1
+            QE_GENERATE_PWIN_COMPACT=1 qe_generate_pwin_for_task "$calc_prefix" energy "$calc_prefix.scf.in" "$structure"
+        ) || return 1
+        # The generated SCF already names the selected files, including any interactive correction.
+        soc_dir=""
         scf_input="$directory/$calc_prefix.scf.in"
     fi
     qbox_python -m qbox.io.fatband prepare "$directory" "$scf_input" "$bands_input" "$pdos" \
-        "${soc:-input}" "${QBOX_SOC_PSEUDO_DIR:-}" "$interactive" || return 1
+        "${soc:-input}" "$soc_dir" "$interactive" "$auto_bands" || return 1
     if [ "$soc" = both ]; then
         echo ' 第一组：不开启 SOC'
         qe_fatband_branch "$directory/noSOC" "$processes" || return $?
@@ -84,27 +96,32 @@ function run_qe_fatband_calculation (){
     else
         qe_fatband_branch "$directory" "$processes" || return $?
     fi
-    qbox_python -m qbox.postprocess.fatband "$directory" "${QBOX_FATBAND_PROJECT:-}"
+    qbox_python -m qbox.postprocess.fatband "$directory" "${QBOX_FATBAND_PROJECT:-}" --record-integrity
 }
 
 function qe_fatband_branch (){
-    local directory="$1" processes="$2" stage executable stage_status stage_rc
+    local directory="$1" processes="$2" stage role stage_status stage_rc
     local stages=(scf bands projwfc)
     if [ -f "$directory/mesh.in" ]; then
         stages=(scf mesh mesh_proj bands projwfc)
     fi
     for stage in "${stages[@]}"; do
-        executable=pw.x
-        if [ "$stage" = projwfc ] || [ "$stage" = mesh_proj ]; then
-            executable=projwfc.x
-        fi
         echo " 开始 $stage 计算，MPI 进程数 $processes。"
-        qe_run_stage stage_status . "$directory/$stage.out" qe_fatband_output_success "$directory/$stage.out" -- \
-            mpirun -np "$processes" "$executable" -in "$directory/$stage.in" || {
-            stage_rc=$?
+        stage_rc=0
+        if [ "$stage" = projwfc ] || [ "$stage" = mesh_proj ]; then
+            qe_run_stage stage_status . "$directory/$stage.out" qe_fatband_output_success "$directory/$stage.out" -- \
+                mpirun -np "$processes" projwfc.x -in "$directory/$stage.in" || stage_rc=$?
+        else
+            role=$stage
+            [ "$stage" != mesh ] || role=nscf
+            # The project resolves relative UPFs, but this branch owns its SCF.
+            qe_run_pw_stage stage_status . "$directory/$stage.out" "$processes" "$directory/$stage.in" \
+                "" "$role" "$directory/scf.out" || stage_rc=$?
+        fi
+        if [ "$stage_rc" -ne 0 ]; then
             echo " 错误：$stage 失败，请检查 $directory/$stage.out" >&2
             return "$stage_rc"
-        }
+        fi
         if [ "$stage" = scf ]; then
             qbox_python -m qbox.io.fatband nbnd "$directory" "${@:3}" || return 1
         elif [ "$stage" = mesh_proj ]; then

@@ -348,6 +348,7 @@ import os
 from pathlib import Path
 import sys
 
+from qe_fixture import silicon_save, silicon_force
 root = Path.cwd()
 assert str(root) == os.environ['QBOX_PHONON_EXPECTED_CWD']
 assert sys.argv[1] == '-in' and Path(sys.argv[2]).is_file()
@@ -356,16 +357,13 @@ with open(os.environ['QBOX_PHONON_COMMANDS'], 'a') as log:
     log.write(name + '\n')
 if name == 'pw.x':
     saved = root / 'tmp/silicon.save'
-    saved.mkdir(parents=True, exist_ok=True)
-    (saved / 'data-file-schema.xml').write_text('<espresso><output/></espresso>')
-    (saved / 'charge-density.dat').write_bytes(b'charge data')
-    (saved / 'wfc1.dat').write_bytes(b'wave function data')
+    silicon_save(saved)
     print('convergence has been achieved in 8 iterations')
 elif name == 'ph.x':
     (root / 'silicon.dyn0').write_text('4 4 4\n1\n0 0 0\n')
     (root / 'silicon.dyn1').write_text('Dynamical matrix file\nforce constants\n')
 elif name == 'q2r.x':
-    (root / 'silicon.fc').write_text('interatomic force constants\n')
+    (root / 'silicon.fc').write_text(silicon_force())
 elif name == 'matdyn.x':
     points = json.loads((root / 'silicon.path.json').read_text())['qpoints_matdyn']
     text = f'&plot nbnd=6, nks={len(points)} /\n'
@@ -386,6 +384,7 @@ EOF_PRODUCTS
 shift 2
 exec "$@"
 EOF_MPI
+    cp "$TESTS_DIR/python/qe_fixture.py" "$sandbox/bin/"
     chmod +x "$sandbox/bin/qe-products" "$sandbox/bin/mpirun"
     for program in pw.x ph.x q2r.x matdyn.x; do
         ln -s qe-products "$sandbox/bin/$program"

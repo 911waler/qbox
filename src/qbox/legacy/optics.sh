@@ -8,21 +8,9 @@ qbox_python -m qbox.postprocess.optics_plot "$@"
 function qe_find_epsilon_plot_data_in_dir (){
 	local epsilon_dir="$1"
 	local calc_prefix="$2"
-	if [ -n "$calc_prefix" ] && [ -f "${epsilon_dir}/epsr_${calc_prefix}.dat" ] && [ -f "${epsilon_dir}/epsi_${calc_prefix}.dat" ]; then
-		echo "$calc_prefix"
-		return 0
-	fi
-	for candidate in "${epsilon_dir}"/epsr_*.dat; do
-		if [ -f "$candidate" ]; then
-			local suffix="${candidate##*/epsr_}"
-			suffix="${suffix%.dat}"
-			if [ -f "${epsilon_dir}/epsi_${suffix}.dat" ]; then
-				echo "$suffix"
-				return 0
-			fi
-		fi
-	done
-	return 1
+	[ -n "$calc_prefix" ] && [ -s "$epsilon_dir/epsr_$calc_prefix.dat" ] &&
+		[ -s "$epsilon_dir/epsi_$calc_prefix.dat" ] || return 1
+	echo "$calc_prefix"
 }
 
 function qe_epsilon_quantity_description (){
@@ -72,13 +60,24 @@ function plot_qe_epsilon (){
 	found_prefix=`qe_find_epsilon_plot_data_in_dir "$epsilon_dir" "$calc_prefix"`
 	if [ -z "$found_prefix" ]; then
 		echo
-		echo " 错误：${epsilon_dir} 中未找到 epsr_${calc_prefix}.dat / epsi_${calc_prefix}.dat 或其他 epsr/epsi 配对文件。"
+		echo " 错误：${epsilon_dir} 中未找到 epsr_${calc_prefix}.dat / epsi_${calc_prefix}.dat 配对文件。"
 		return 1
 	fi
-	if [ "$found_prefix" != "$calc_prefix" ]; then
-		echo " 未找到指定前缀数据，改用检测到的数据前缀：${found_prefix}"
-		calc_prefix="$found_prefix"
+
+	local thickness_input pair_status
+	local -a verify_args=()
+	if qbox_python -m qbox.io.optical_pair plot "$epsilon_dir" "$calc_prefix"; then
+		:
+	else
+		pair_status=$?
+		[ "$pair_status" = 3 ] || return 1
+		qe_menu_read choice '缺少光谱来源记录，无法核实 epsr 和 epsi 是否同源' 0 0 \
+			'  1) 已人工核对两文件来自同一次 epsilon.x 计算，标注后绘制' \
+			'  0) 返回' || return $?
+		[ "$choice" = 1 ] || return 0
+		verify_args=(--allow-unverified)
 	fi
+
 
 	echo
 	qe_menu_read choice '请选择要绘制的光学量' 0 1 \
@@ -106,14 +105,14 @@ function plot_qe_epsilon (){
 		echo
 		echo ' 吸收率公式 A=1-exp(-alpha*d) 需要样品厚度 d，并忽略界面反射和多重反射。'
 		qe_read_field thickness_input ' 请输入样品厚度，单位 nm。直接回车使用 100。' || return $?
-		if echo "$thickness_input" | awk 'NF==1 && $1 ~ /^[0-9]+([.][0-9]+)?$/ && $1 > 0 {exit 0} {exit 1}'; then
-			thickness_nm="$thickness_input"
-		fi
+		thickness_nm=$(qbox_python -m qbox.io.optical_pair thickness "${thickness_input:-100}") || return 1
 	fi
 
 	output_suffix="$kind"
 	if [ "$kind" == "alpha" ]; then
 		output_suffix="吸收光谱"
+	elif [ "$kind" = "absorptance" ]; then
+		output_suffix="absorptance_${thickness_nm}nm"
 	fi
 	output_prefix="${epsilon_dir}/${calc_prefix}_${output_suffix}"
 	plot_command="qe_embedded_plot_epsilon --directory ${epsilon_dir} --prefix ${calc_prefix} --kind ${kind} --output-prefix ${output_prefix}"
@@ -125,9 +124,9 @@ function plot_qe_epsilon (){
 	echo " 绘制 ${kind_label}：${plot_command}"
 	echo " 图中物理量含义：${kind_description}"
 	if [ "$kind" == "absorptance" ]; then
-		qe_embedded_plot_epsilon --directory "$epsilon_dir" --prefix "$calc_prefix" --kind "$kind" --output-prefix "$output_prefix" --thickness-nm "$thickness_nm"
+		qe_embedded_plot_epsilon "${verify_args[@]}" --directory "$epsilon_dir" --prefix "$calc_prefix" --kind "$kind" --output-prefix "$output_prefix" --thickness-nm "$thickness_nm"
 	else
-		qe_embedded_plot_epsilon --directory "$epsilon_dir" --prefix "$calc_prefix" --kind "$kind" --output-prefix "$output_prefix"
+		qe_embedded_plot_epsilon "${verify_args[@]}" --directory "$epsilon_dir" --prefix "$calc_prefix" --kind "$kind" --output-prefix "$output_prefix"
 	fi
 	if [ $? -eq 0 ] && [ -f "${output_prefix}.png" ] && [ -f "${output_prefix}.svg" ]; then
 		plot_status="success"
@@ -148,10 +147,9 @@ function plot_qe_epsilon (){
 }
 
 function qe_polar_output_success (){
-	local axis="$1"
-	[ -s "Polar/polar-${axis}.out" ] || return 1
-	qe_output_success "Polar/polar-${axis}.out" || return 1
-	grep -q "POLARIZATION CALCULATION" "Polar/polar-${axis}.out" || return 1
+	local input="Polar/$calc_prefix.polar-$1.nscf.in" output="Polar/polar-$1.out"
+	qe_output_success "$output" || return 1
+	qbox_python -m qbox.io.execution saved "$input" "$output" "$calc_prefix" "polar-$1"
 }
 
 function qe_ask_recalculate_polar_completed (){
@@ -175,104 +173,44 @@ function qe_ask_recalculate_polar_completed (){
 	echo "$answer"
 }
 
-function qe_prepare_polar_input (){
-	local infile="$1"
-	local outfile="$2"
-	local gdir="$3"
-	local nppstr="$4"
-	local kfactor="$5"
+function qe_render_response_input (){
+	shift  # qe_atomic_rewrite passes the destination first
+	qbox_python -m qbox.io.response_inputs "$@"
+}
 
-	awk -v gdir="$gdir" -v nppstr="$nppstr" -v kfactor="$kfactor" '
-	  BEGIN{in_control=0; in_system=0; control_done=0; occ_done=0}
-	  function isnum(x){ return (x ~ /^[0-9]+$/) }
-	  tolower($0) ~ /^[[:space:]]*&control/ {in_control=1; print; next}
-	  in_control && /^[[:space:]]*calculation[[:space:]]*=/ {
-	    print "   calculation     = '\''nscf'\''"
-	    next
-	  }
-	  in_control && /^[[:space:]]*outdir[[:space:]]*=/ {
-	    print "   outdir          = '\''../tmp'\''"
-	    next
-	  }
-	  in_control && /^[[:space:]]*verbosity[[:space:]]*=/ {
-	    print "   verbosity       = '\''high'\''"
-	    next
-	  }
-	  in_control && /^[[:space:]]*(lberry|gdir|nppstr)[[:space:]]*=/ {next}
-	  in_control && /^[[:space:]]*\// {
-	    print "   lberry         = .true.,"
-	    print "   gdir           = " gdir ","
-	    print "   nppstr         = " nppstr ","
-	    in_control=0
-	    print
-	    next
-	  }
-	  tolower($0) ~ /^[[:space:]]*&system/ {in_system=1; print; next}
-	  in_system && /^[[:space:]]*occupations[[:space:]]*=/ {
-	    print "   occupations     = '\''fixed'\''"
-	    occ_done=1
-	    next
-	  }
-	  in_system && /^[[:space:]]*(degauss|smearing)[[:space:]]*=/ {next}
-	  in_system && /^[[:space:]]*\// {
-	    if (occ_done==0) {
-	      print "   occupations     = '\''fixed'\''"
-	      occ_done=1
-	    }
-	    in_system=0
-	    print
-	    next
-	  }
-	  tolower($0) ~ /^[[:space:]]*k_points[[:space:]]+automatic/ {
-	    print
-	    getline meshline
-	    split(meshline, a, /[[:space:]]+/)
-	    cnt=0; rest=""
-	    for (i=1;i<=length(a);i++) {
-	      if (a[i] != "") {
-	        cnt++
-	        tok[cnt]=a[i]
-	      }
-	    }
-	    if (cnt >= 3 && isnum(tok[1]) && isnum(tok[2]) && isnum(tok[3])) {
-	      n1=tok[1]; n2=tok[2]; n3=tok[3]
-	      if (gdir==1) n1*=kfactor
-	      if (gdir==2) n2*=kfactor
-	      if (gdir==3) n3*=kfactor
-	      for (j=4;j<=cnt;j++) rest = rest " " tok[j]
-	      printf "%d %d %d%s\n", n1, n2, n3, rest
-	    } else {
-	      print meshline
-	    }
-	    next
-	  }
-	  {print}
-	' "$infile" > "$outfile"
+function qe_render_polar_scf (){
+	qbox_python -m qbox.io.nscf polar "$1" auto
+}
+
+function qe_prepare_polar_input (){
+	qe_refresh_calculation_input "${6:-polar_changed}" "$2" qe_render_response_input polar "$1" "$3" "$4" "$5"
 }
 
 function qe_print_polarization_summary (){
-	local outfile="$1"
-	if [ ! -f "$outfile" ]; then
-		return 0
-	fi
-	grep -E "P =|\\(e/Omega\\)\\.bohr|e/bohr\\^2|C/m\\^2" "$outfile" | tail -n 8
+	awk '
+		/Program[[:space:]]+PWSCF/ {summary=""}
+		/The polarization direction is|P =.*mod/ {summary=summary $0 "\n"}
+		END {if (summary=="") exit 1; printf "%s", summary}
+	' "$1"
+}
+
+function qe_polarization_data (){
+	local axis i=0
+	for axis in x y z; do
+		qe_polar_output_success "$axis" || return 1
+	done
+	echo ' Berry 相极化按极化量子取模。请根据实际方向和连续参考路径确定极化差。'
+	for axis in x y z; do
+		i=$((i+1))
+		echo " gdir=$i（polar-$axis.out）"
+		qbox_python -m qbox.io.response_inputs describe-polar "Polar/$calc_prefix.polar-$axis.nscf.in" "$i" || return 1
+		qe_print_polarization_summary "Polar/polar-$axis.out" || return 1
+	done
 }
 
 function qe_write_polarization_data (){
 	local data_file="Polar/Polar-data.txt"
-	{
-		echo "Generated by qbox"
-		echo "Date: `date '+%Y-%m-%d %H:%M:%S'`"
-		echo
-		echo "[x direction]"
-		qe_print_polarization_summary Polar/polar-x.out
-		echo
-		echo "[y direction]"
-		qe_print_polarization_summary Polar/polar-y.out
-		echo
-		echo "[z direction]"
-		qe_print_polarization_summary Polar/polar-z.out
-	} > "$data_file"
+	qe_atomic_rewrite "$data_file" qe_polarization_data || return 1
 	echo " 极化数据已保存：${data_file}"
 }
 
@@ -330,150 +268,29 @@ function qe_rewrite_pseudopotentials_to_pd04 (){
 	qe_atomic_rewrite "$infile" qe_render_pd04_pseudos
 }
 
+function qe_prepare_optical_input (){
+	local idx
+	local -a table=()
+	for idx in "${!PD04lib[@]}"; do
+		[ -z "${atm[$idx]-}" ] || table+=("${atm[$idx]}=${PD04lib[$idx]}")
+	done
+	qe_refresh_calculation_input "${8:-optical_changed}" "$2" qe_render_response_input optical "$1" "$3" "$4" "$5" "$6" "$7" \
+		"${PD04PBEpath:-}" "${table[@]}"
+}
+
 function qe_prepare_epsilon_scf_input (){
-	local infile="$1"
-	local outfile="$2"
-	local occ="$3"
-	local smearing="$4"
-	local degauss="$5"
-	awk -v occ="$occ" -v smearing="$smearing" -v degauss="$degauss" -v pd04dir="$PD04PBEpath" '
-	  BEGIN{in_control=0; in_system=0; occ_done=0}
-	  tolower($0) ~ /^[[:space:]]*&control/ {in_control=1; print; next}
-	  in_control && /^[[:space:]]*calculation[[:space:]]*=/ {
-	    print "   calculation     = '\''scf'\''"
-	    next
-	  }
-	  in_control && /^[[:space:]]*outdir[[:space:]]*=/ {
-	    print "   outdir          = '\''./tmp'\''"
-	    next
-	  }
-	  in_control && /^[[:space:]]*pseudo_dir[[:space:]]*=/ {
-	    print "   pseudo_dir      = '\''" pd04dir "'\''"
-	    next
-	  }
-	  in_control && /^[[:space:]]*\// {in_control=0; print; next}
-	  tolower($0) ~ /^[[:space:]]*&system/ {in_system=1; print; next}
-	  in_system && /^[[:space:]]*occupations[[:space:]]*=/ {
-	    print "   occupations     = '\''" occ "'\''"
-	    if (occ=="smearing") {
-	      print "   smearing        = '\''" smearing "'\''"
-	      print "   degauss         = " degauss
-	    }
-	    occ_done=1
-	    next
-	  }
-	  in_system && /^[[:space:]]*(smearing|degauss)[[:space:]]*=/ {next}
-	  in_system && /^[[:space:]]*\// {
-	    if (occ_done==0) {
-	      print "   occupations     = '\''" occ "'\''"
-	      if (occ=="smearing") {
-	        print "   smearing        = '\''" smearing "'\''"
-	        print "   degauss         = " degauss
-	      }
-	    }
-	    in_system=0
-	    print
-	    next
-	  }
-	  {print}
-	' "$infile" > "$outfile"
-	qe_rewrite_pseudopotentials_to_pd04 "$outfile"
+	qe_prepare_optical_input "$1" "$2" "$3" "$4" "$5" 0 1 "${6:-scf_changed}"
 }
 
 function qe_prepare_epsilon_nscf_input (){
-	local infile="$1"
-	local outfile="$2"
-	local nbnd="$3"
-	local kfactor="$4"
-	local occ="$5"
-	local smearing="$6"
-	local degauss="$7"
-	awk -v nbnd="$nbnd" -v kfactor="$kfactor" -v occ="$occ" -v smearing="$smearing" -v degauss="$degauss" -v pd04dir="$PD04PBEpath" '
-		  BEGIN{in_control=0; in_system=0; nbnd_done=0; occ_done=0; nosym_done=0; noinv_done=0}
-	  function isnum(x){ return (x ~ /^[0-9]+$/) }
-	  tolower($0) ~ /^[[:space:]]*&control/ {in_control=1; print; next}
-	  in_control && /^[[:space:]]*calculation[[:space:]]*=/ {
-	    print "   calculation     = '\''nscf'\''"
-	    next
-	  }
-	  in_control && /^[[:space:]]*outdir[[:space:]]*=/ {
-	    print "   outdir          = '\''./tmp'\''"
-	    next
-	  }
-	  in_control && /^[[:space:]]*pseudo_dir[[:space:]]*=/ {
-	    print "   pseudo_dir      = '\''" pd04dir "'\''"
-	    next
-	  }
-	  in_control && /^[[:space:]]*verbosity[[:space:]]*=/ {
-	    print "   verbosity       = '\''high'\''"
-	    next
-	  }
-	  in_control && /^[[:space:]]*\// {in_control=0; print; next}
-	  tolower($0) ~ /^[[:space:]]*&system/ {in_system=1; print; next}
-		  in_system && /^[[:space:]]*nbnd[[:space:]]*=/ {
-		    print "   nbnd            = " nbnd
-		    nbnd_done=1
-		    next
-		  }
-		  in_system && tolower($0) ~ /^[[:space:]]*nosym[[:space:]]*=/ {
-		    print "   nosym           = .true."
-		    nosym_done=1
-		    next
-		  }
-		  in_system && tolower($0) ~ /^[[:space:]]*noinv[[:space:]]*=/ {
-		    print "   noinv           = .true."
-		    noinv_done=1
-		    next
-		  }
-	  in_system && /^[[:space:]]*occupations[[:space:]]*=/ {
-	    print "   occupations     = '\''" occ "'\''"
-	    if (occ=="smearing") {
-	      print "   smearing        = '\''" smearing "'\''"
-	      print "   degauss         = " degauss
-	    }
-	    occ_done=1
-	    next
-	  }
-	  in_system && /^[[:space:]]*(smearing|degauss)[[:space:]]*=/ {next}
-		  in_system && /^[[:space:]]*\// {
-		    if (nbnd_done==0) print "   nbnd            = " nbnd
-		    if (nosym_done==0) print "   nosym           = .true."
-		    if (noinv_done==0) print "   noinv           = .true."
-		    if (occ_done==0) {
-	      print "   occupations     = '\''" occ "'\''"
-	      if (occ=="smearing") {
-	        print "   smearing        = '\''" smearing "'\''"
-	        print "   degauss         = " degauss
-	      }
-	    }
-	    in_system=0
-	    print
-	    next
-	  }
-	  tolower($0) ~ /^[[:space:]]*k_points[[:space:]]+automatic/ {
-	    print
-	    getline meshline
-	    split(meshline, a, /[[:space:]]+/)
-	    cnt=0; rest=""
-	    for (i=1;i<=length(a);i++) {
-	      if (a[i] != "") {cnt++; tok[cnt]=a[i]}
-	    }
-	    if (cnt >= 3 && isnum(tok[1]) && isnum(tok[2]) && isnum(tok[3])) {
-	      n1=tok[1]*kfactor; n2=tok[2]*kfactor; n3=tok[3]*kfactor
-	      for (j=4;j<=cnt;j++) rest = rest " " tok[j]
-	      printf "%d %d %d%s\n", n1, n2, n3, rest
-	    } else {
-	      print meshline
-	    }
-	    next
-	  }
-	  {print}
-	' "$infile" > "$outfile"
-	qe_rewrite_pseudopotentials_to_pd04 "$outfile"
+	qe_prepare_optical_input "$1" "$2" "$5" "$6" "$7" "$3" "$4" "${8:-nscf_changed}"
 }
 
 function qe_write_epsilon_input_file (){
-	local outfile="$1"
+	qe_refresh_calculation_input "${9:-epsilon_changed}" "$1" qe_render_epsilon_input_file "${@:2:7}"
+}
+
+function qe_render_epsilon_input_file (){
 	local calc_prefix="$2"
 	local outdir="$3"
 	local intersmear="$4"
@@ -481,6 +298,10 @@ function qe_write_epsilon_input_file (){
 	local wmin="$6"
 	local wmax="$7"
 	local nw="$8"
+	qbox_python -m qbox.io.postprocess_inputs field 4 "$intersmear" >/dev/null &&
+	qbox_python -m qbox.io.postprocess_inputs field 5 "$intrasmear" >/dev/null &&
+	qbox_python -m qbox.io.postprocess_inputs field 6 "$wmin $wmax" >/dev/null &&
+	qbox_python -m qbox.io.postprocess_inputs field 7 "$nw" >/dev/null || return 1
 	{
 		echo '&inputpp'
 		echo "    calculation = 'eps',"
@@ -498,24 +319,33 @@ function qe_write_epsilon_input_file (){
 		echo "    nw         = ${nw}"
 		echo "    shift      = 0.0"
 		echo '/'
-	} > "$outfile"
+	}
 }
 
 function qe_epsilon_scf_success (){
 	local calc_prefix="$1"
+	local input="Epsilon/$calc_prefix.epsilon.scf.in"
+	[ -f "$input" ] && [ ! "$calc_prefix.scf.in" -nt Epsilon/scf.out ] || return 1
 	qe_output_success Epsilon/scf.out || return 1
-	[ -d "Epsilon/tmp/${calc_prefix}.save" ] || return 1
+	qbox_python -m qbox.io.execution saved "$input" Epsilon/scf.out "$calc_prefix" "${@:2}"
 }
 
 function qe_epsilon_nscf_success (){
 	local calc_prefix="$1"
+	local input="Epsilon/$calc_prefix.epsilon.nscf.in"
 	qe_output_success Epsilon/nscf.out || return 1
-	[ -d "Epsilon/tmp/${calc_prefix}.save" ] || return 1
+	qbox_python -m qbox.io.execution saved "$input" Epsilon/nscf.out "$calc_prefix"
 }
 
 function qe_epsilon_output_success (){
 	qe_output_success Epsilon/epsilon.out || return 1
-	{ compgen -G "Epsilon/epsi_*.dat" >/dev/null && compgen -G "Epsilon/epsr_*.dat" >/dev/null; }
+	[ ! Epsilon/nscf.out -nt Epsilon/epsilon.out ] && [ ! Epsilon/epsilon.in -nt Epsilon/epsilon.out ] || return 1
+	qe_pdos_input_matches_prefix Epsilon/epsilon.in "$calc_prefix" || return 1
+	local data
+	for data in "Epsilon/epsi_$calc_prefix.dat" "Epsilon/epsr_$calc_prefix.dat"; do
+		[ -s "$data" ] && [ ! Epsilon/nscf.out -nt "$data" ] && [ ! Epsilon/epsilon.in -nt "$data" ] || return 1
+	done
+	qbox_python -m qbox.io.optical_pair "${1:-check}" Epsilon "$calc_prefix"
 }
 
 function qe_ask_recalculate_epsilon_completed (){
@@ -534,37 +364,6 @@ function qe_ask_recalculate_epsilon_completed (){
 		'否，跳过已经成功完成的步骤' \
 		'是，全部重新计算' 1>&2 || return 1
 	echo "$answer"
-}
-
-function qe_read_number_of_electrons (){
-	local file nelec
-	for file in "$@"; do
-		[ -f "$file" ] || continue
-		nelec=`awk '
-			/number of electrons[[:space:]]*=/ {
-				for(i=1;i<=NF;i++){
-					if($i=="=" && (i+1)<=NF){val=$(i+1)}
-				}
-			}
-			END{if(val!="") print val}
-		' "$file"`
-		if echo "$nelec" | awk 'NF==1 && $1 ~ /^[-+]?[0-9]*\.?[0-9]+$/ && $1 > 0 {exit 0} {exit 1}'; then
-			echo "$nelec"
-			return 0
-		fi
-	done
-	return 1
-}
-
-function qe_recommend_nbnd_from_nelec (){
-	local nelec="$1"
-	local factor="$2"
-	awk -v nelec="$nelec" -v factor="$factor" 'BEGIN{
-		nbnd=int(nelec*factor)
-		if(nbnd < nelec*factor) nbnd++
-		if(nbnd < 1) nbnd=1
-		printf "%d", nbnd
-	}'
 }
 
 function qe_epsilon_occupation_label (){
@@ -624,13 +423,11 @@ function qe_epsilon_recommendation_summary (){
 }
 
 function qe_epsilon_settings_menu (){
-	local choice value wmax_input
+	local choice value
 	while true; do
 		echo
 		echo '========================= 光吸收/介电函数输入文件设置 ========================='
-		if qe_nelec_is_odd_integer "$epsilon_nelec"; then
-			echo " 奇数电子设定已锁定：occupations='smearing'、smearing='marzari-vanderbilt'、degauss=0.002 Ry"
-		fi
+		echo ' 占据以最终 NC 赝势的价电子数和自旋为准，无法固定填充时会提示并使用展宽。'
 		qe_menu_read choice '光吸收 / 介电函数输入文件设置' 8 0 \
 			' 0) 生成/更新 Epsilon 输入文件并继续计算' \
 			" 1) SCF/NSCF 体系类型：`qe_epsilon_system_label "$epsilon_system_type"`；`qe_epsilon_occupation_label "$epsilon_occ" "$epsilon_smearing" "$epsilon_degauss"`" \
@@ -678,25 +475,28 @@ function qe_epsilon_settings_menu (){
 				;;
 			"4")
 				echo
-				epsilon_intersmear=`qe_prompt_default " 带间展宽 intersmear (eV) [当前 ${epsilon_intersmear}，回车保留]：" "$epsilon_intersmear"` || return $?
+				qe_read_field value " 带间展宽 intersmear (eV) [当前 $epsilon_intersmear，回车保留]：" || return $?
+				[ -n "$value" ] || continue
+				value=$(qbox_python -m qbox.io.postprocess_inputs field 4 "$value") || continue
+				epsilon_intersmear="$value"
 				;;
 			"5")
-				echo
-				epsilon_intrasmear=`qe_prompt_default " 带内展宽 intrasmear (eV) [当前 ${epsilon_intrasmear}，回车保留]：" "$epsilon_intrasmear"` || return $?
+				qe_read_field value " 带内展宽 intrasmear (eV) [当前 $epsilon_intrasmear，回车保留]：" || return $?
+				[ -n "$value" ] || continue
+				value=$(qbox_python -m qbox.io.postprocess_inputs field 5 "$value") || continue
+				epsilon_intrasmear="$value"
 				;;
 			"6")
-				echo
-				local energy_range
-				qe_read_field energy_range " 能量范围 wmin wmax (eV) [当前 ${epsilon_wmin} ${epsilon_wmax}，回车保留]：" || return $?
-				read -r value wmax_input <<< "$energy_range"
-				if [ -n "$value" ] && [ -n "$wmax_input" ]; then
-					epsilon_wmin="$value"
-					epsilon_wmax="$wmax_input"
-				fi
+				qe_read_field value " 能量范围 wmin wmax (eV) [当前 $epsilon_wmin $epsilon_wmax，回车保留]：" || return $?
+				[ -n "$value" ] || continue
+				value=$(qbox_python -m qbox.io.postprocess_inputs field 6 "$value") || continue
+				read -r epsilon_wmin epsilon_wmax <<< "$value"
 				;;
 			"7")
-				echo
-				epsilon_nw=`qe_prompt_positive_int_default " 能量网格点数 nw [当前 ${epsilon_nw}，回车保留]：" "$epsilon_nw"` || return $?
+				qe_read_field value " 能量网格点数 nw [当前 $epsilon_nw，回车保留]：" || return $?
+				[ -n "$value" ] || continue
+				value=$(qbox_python -m qbox.io.postprocess_inputs field 7 "$value") || continue
+				epsilon_nw="$value"
 				;;
 			"8")
 				return 1
@@ -710,8 +510,9 @@ function qe_epsilon_settings_menu (){
 
 function run_qe_epsilon_calculation (){
 	local calc_prefix base_scf scf_input nscf_input epsilon_input
-	local recalc_completed all_epsilon_steps_done scf_threads nscf_threads epsilon_threads nbnd nelec epsilon_nelec
+	local recalc_completed all_epsilon_steps_done scf_threads nscf_threads epsilon_threads nbnd
 	local scf_status nscf_status epsilon_status
+	local scf_changed=0 nscf_changed=0 epsilon_changed=0
 	local scf_command nscf_command epsilon_command
 	local recommended_scf_threads recommended_nscf_threads atom_count
 	local old_pwin_default_pseudolib stage_rc
@@ -742,11 +543,13 @@ function run_qe_epsilon_calculation (){
 		return 1
 	fi
 
+	qbox_python -m qbox.io.execution stage "$base_scf" scf || return 1
 	if ! recalc_completed=`qe_ask_recalculate_epsilon_completed "$calc_prefix"`; then
 		return 1
 	fi
 	all_epsilon_steps_done=0
-	if [ "$recalc_completed" == "no" ] && qe_epsilon_scf_success "$calc_prefix" && qe_epsilon_nscf_success "$calc_prefix" && qe_epsilon_output_success; then
+	if [ "$recalc_completed" == "no" ] && qe_epsilon_scf_success "$calc_prefix" && qe_epsilon_nscf_success "$calc_prefix" && qe_epsilon_output_success &&
+		qbox_python -m qbox.io.response_inputs check-optical "$scf_input" "$nscf_input" "$epsilon_input"; then
 		all_epsilon_steps_done=1
 	fi
 	epsilon_system_type="Semi-conductor"
@@ -755,26 +558,8 @@ function run_qe_epsilon_calculation (){
 	epsilon_degauss="1.0d-4"
 	epsilon_nbnd_factor="3"
 	qe_apply_epsilon_system_recommendations
-	epsilon_nelec=`qe_estimate_nelec_from_pwin_file "$base_scf" 2>/dev/null`
-	if qe_nelec_is_odd_integer "$epsilon_nelec"; then
-		epsilon_occ="smearing"
-		epsilon_smearing="marzari-vanderbilt"
-		epsilon_degauss="0.002"
-		qe_print_odd_electron_notice "$epsilon_nelec" "光学 SCF/NSCF 使用 occupations='smearing'、smearing='marzari-vanderbilt'、degauss=0.002 Ry"
-	fi
 	if [ "$all_epsilon_steps_done" != "1" ]; then
 		qe_epsilon_settings_menu || return 0
-	fi
-	if qe_nelec_is_odd_integer "$epsilon_nelec"; then
-		if [ "$epsilon_occ" != "smearing" ] || [ "$epsilon_smearing" != "marzari-vanderbilt" ] || [ "$epsilon_degauss" != "0.002" ]; then
-			epsilon_occ="smearing"
-			epsilon_smearing="marzari-vanderbilt"
-			epsilon_degauss="0.002"
-			qe_print_odd_electron_notice "$epsilon_nelec" "已覆盖菜单中的占据设置；光学 SCF/NSCF 使用 occupations='smearing'、smearing='marzari-vanderbilt'、degauss=0.002 Ry"
-		fi
-	fi
-
-	if [ "$all_epsilon_steps_done" != "1" ]; then
 		qe_ensure_runtime_for mpirun pw.x epsilon.x || {
 			echo ' 错误：QE 运行环境未通过检查，已停止光学计算。'
 			return 1
@@ -795,12 +580,14 @@ function run_qe_epsilon_calculation (){
 	fi
 
 	echo
-	echo ' 光吸收/介电函数输入文件将自动使用 PD04 Norm-conserving 赝势库。'
+	echo ' 光学计算保留已有的 NC 赝势。标量 USPP/PAW 输入将改用 PD04 NC。'
 
-	if [ "$recalc_completed" == "yes" ] || [ ! -f "$scf_input" ]; then
+	if [ "$all_epsilon_steps_done" != 1 ]; then
 		qe_print_input_generation_header "$scf_input" "pw.x / optical SCF"
-		qe_prepare_epsilon_scf_input "$base_scf" "$scf_input" "$epsilon_occ" "$epsilon_smearing" "$epsilon_degauss"
+		qe_prepare_epsilon_scf_input "$base_scf" "$scf_input" "$epsilon_occ" "$epsilon_smearing" "$epsilon_degauss" scf_changed || return 1
 	fi
+	qbox_python -m qbox.io.execution stage "$scf_input" scf || return 1
+	qe_pdos_input_matches_prefix "$scf_input" "$calc_prefix" || { echo " 光学 SCF 前缀与当前计算不符。" >&2; return 1; }
 
 	if [ "$all_epsilon_steps_done" == "1" ]; then
 		scf_command="跳过：已有成功的 Epsilon/scf.out"
@@ -813,40 +600,30 @@ function run_qe_epsilon_calculation (){
 	fi
 
 	echo
-	if [ "$recalc_completed" == "no" ] && qe_epsilon_scf_success "$calc_prefix"; then
+	if [ "$recalc_completed" == "no" ] && [ "$scf_changed" = 0 ] && qe_epsilon_scf_success "$calc_prefix"; then
 		echo " 跳过 optical SCF：已有成功的 Epsilon/scf.out。"
 		scf_status="skipped"
 	else
 		echo " 开始 optical SCF：${scf_command}"
-		qe_run_stage scf_status Epsilon scf.out qe_epsilon_scf_success "$calc_prefix" -- \
-			mpirun -np "$scf_threads" pw.x -in "${calc_prefix}.epsilon.scf.in"
+		qe_run_pw_stage scf_status Epsilon scf.out "$scf_threads" "${calc_prefix}.epsilon.scf.in" "$calc_prefix" scf
 		stage_rc=$?
 		case "$stage_rc" in 0|1) ;; *) return "$stage_rc" ;; esac
 	fi
 
-	if [ "$scf_status" != "failed" ]; then
-		nelec=`qe_read_number_of_electrons Epsilon/scf.out scf.out`
-		if [ -n "$nelec" ]; then
-			nbnd=`qe_recommend_nbnd_from_nelec "$nelec" "$epsilon_nbnd_factor"`
-			echo
-			echo " 已读取 number of electrons = ${nelec}；设置 optical NSCF nbnd = ${nbnd}。"
-		else
-			nbnd="300"
-			echo
-			echo " 警告：未能读取 number of electrons；optical NSCF nbnd 回退为 ${nbnd}。"
-		fi
-		if [ "$recalc_completed" == "yes" ] || [ ! -f "$nscf_input" ]; then
-			qe_print_input_generation_header "$nscf_input" "pw.x / optical NSCF"
-			qe_prepare_epsilon_nscf_input "$base_scf" "$nscf_input" "$nbnd" "$epsilon_kfactor" "$epsilon_occ" "$epsilon_smearing" "$epsilon_degauss"
-		fi
-		if [ "$recalc_completed" == "yes" ] || [ ! -f "$epsilon_input" ]; then
-			qe_print_input_generation_header "$epsilon_input" "epsilon.x / 光吸收与介电函数"
-			qe_write_epsilon_input_file "$epsilon_input" "$calc_prefix" "./tmp" "$epsilon_intersmear" "$epsilon_intrasmear" "$epsilon_wmin" "$epsilon_wmax" "$epsilon_nw"
-		fi
+	if [ "$scf_status" != "failed" ] && [ "$all_epsilon_steps_done" != 1 ]; then
+		nbnd="$(qbox_python -m qbox.io.response_inputs optical-bands "$scf_input" "$epsilon_nbnd_factor")" || return 1
+		qe_print_input_generation_header "$nscf_input" "pw.x / optical NSCF"
+		qe_prepare_epsilon_nscf_input "$scf_input" "$nscf_input" "$nbnd" "$epsilon_kfactor" "$epsilon_occ" "$epsilon_smearing" "$epsilon_degauss" nscf_changed || return 1
+		qe_print_input_generation_header "$epsilon_input" "epsilon.x / 光吸收与介电函数"
+		qe_write_epsilon_input_file "$epsilon_input" "$calc_prefix" "./tmp" "$epsilon_intersmear" "$epsilon_intrasmear" "$epsilon_wmin" "$epsilon_wmax" "$epsilon_nw" epsilon_changed || return 1
+	fi
+	if [ "$scf_status" != failed ]; then
+		qbox_python -m qbox.io.execution pair "$scf_input" "$nscf_input" nscf || return 1
+		qbox_python -m qbox.io.response_inputs check-optical "$scf_input" "$nscf_input" "$epsilon_input" || return 1
 	fi
 
 	echo
-	if [ "$recalc_completed" == "no" ] && qe_epsilon_nscf_success "$calc_prefix"; then
+	if [ "$scf_status" == "skipped" ] && [ "$nscf_changed" = 0 ] && qe_epsilon_nscf_success "$calc_prefix"; then
 		echo " 跳过 optical NSCF：已有成功的 Epsilon/nscf.out。"
 		nscf_status="skipped"
 	elif [ "$scf_status" == "failed" ]; then
@@ -854,14 +631,13 @@ function run_qe_epsilon_calculation (){
 		nscf_status="failed"
 	else
 		echo " 开始 optical NSCF：${nscf_command}"
-		qe_run_stage nscf_status Epsilon nscf.out qe_epsilon_nscf_success "$calc_prefix" -- \
-			mpirun -np "$nscf_threads" pw.x -in "${calc_prefix}.epsilon.nscf.in"
+		qe_run_pw_stage nscf_status Epsilon nscf.out "$nscf_threads" "${calc_prefix}.epsilon.nscf.in" "$calc_prefix" nscf
 		stage_rc=$?
 		case "$stage_rc" in 0|1) ;; *) return "$stage_rc" ;; esac
 	fi
 
 	echo
-	if [ "$recalc_completed" == "no" ] && qe_epsilon_output_success; then
+	if [ "$nscf_status" == "skipped" ] && [ "$epsilon_changed" = 0 ] && qe_epsilon_output_success; then
 		echo " 跳过 epsilon.x：已有成功的 Epsilon/epsilon.out 和 epsr/epsi 数据。"
 		epsilon_status="skipped"
 	elif [ "$nscf_status" == "failed" ]; then
@@ -869,7 +645,8 @@ function run_qe_epsilon_calculation (){
 		epsilon_status="failed"
 	else
 		echo " 开始 epsilon.x：${epsilon_command}"
-		qe_run_stage epsilon_status Epsilon epsilon.out qe_epsilon_output_success -- \
+		qbox_python -m qbox.io.optical_pair begin Epsilon "$calc_prefix" || return 1
+		qe_run_stage epsilon_status Epsilon epsilon.out qe_epsilon_output_success record -- \
 			mpirun -np "$epsilon_threads" epsilon.x -in epsilon.in
 		stage_rc=$?
 		case "$stage_rc" in 0|1) ;; *) return "$stage_rc" ;; esac
@@ -898,7 +675,8 @@ function run_qe_polar_calculation (){
 	local recommended_scf_threads recommended_polar_threads
 	local recalc_completed all_polar_steps_done scf_status x_status y_status z_status
 	local scf_command x_command y_command z_command
-	local nppstr kfactor axis gdir infile outfile status_var polar_nelec stage_rc
+	local nppstr kfactor axis gdir infile status_var stage_rc
+	local -A polar_changed=([x]=0 [y]=0 [z]=0)
 
 	echo
 	calc_prefix=`qe_prompt_calc_prefix` || return $?
@@ -912,6 +690,7 @@ function run_qe_polar_calculation (){
 			echo ' 错误：SCF 输入文件生成失败。'
 			return 1
 		}
+		qe_atomic_rewrite "$scf_input" qe_render_polar_scf || return 1
 	fi
 
 	if [ ! -f "$scf_input" ]; then
@@ -919,18 +698,8 @@ function run_qe_polar_calculation (){
 		echo " 错误：仍缺少 ${scf_input}，已停止结构极性计算。"
 		return 1
 	fi
-	polar_nelec=`qe_estimate_nelec_from_pwin_file "$scf_input" 2>/dev/null`
-	if qe_nelec_is_odd_integer "$polar_nelec"; then
-		qe_print_odd_electron_notice "$polar_nelec" "Berry phase 极化需要绝缘态和整数占据，不能使用普通奇数电子 smearing 设置"
-		if grep -Eqi "^[[:space:]]*nspin[[:space:]]*=[[:space:]]*2([[:space:]]*,?[[:space:]]*)$" "$scf_input"; then
-			echo " 检测到 nspin=2；极化 NSCF 将保持 occupations='fixed'，按自旋极化绝缘态处理。"
-		else
-			echo " 错误：当前奇数电子 SCF 未设置 nspin=2。Berry phase 极化流程已停止。"
-			echo " 请先确认体系为自旋极化绝缘态，并在 SCF 输入中设置 nspin=2 与合理初始磁矩。"
-			return 1
-		fi
-	fi
-
+	qbox_python -m qbox.io.execution stage "$scf_input" scf || return 1
+	qbox_python -m qbox.io.pw_compat "$scf_input" --berry || return 1
 	if ! recalc_completed=`qe_ask_recalculate_polar_completed "$calc_prefix"`; then
 		return 1
 	fi
@@ -956,13 +725,14 @@ function run_qe_polar_calculation (){
 			polar_threads=`qe_prompt_positive_int_default " Berry phase NSCF pw.x MPI 进程数 N2 [回车 ${recommended_polar_threads}]：" "$recommended_polar_threads" "$mpi_resources"` || return $?
 		fi
 		echo
-		nppstr=`qe_prompt_positive_int_default ' 请输入 Berry phase 的 nppstr。默认 12。' '12'` || return $?
+		nppstr=`qe_prompt_positive_int_default ' 请输入沿 Berry 相积分方向的点数 nppstr（至少 2）。默认 12。' '12'` || return $?
 		echo
-		kfactor=`qe_prompt_positive_int_default ' 请输入 Berry phase 方向 K 点加密倍数。默认 3。' '3'` || return $?
+		kfactor=`qe_prompt_positive_int_default ' 请输入垂直于积分方向的两个 K 网格维度的加密倍数。默认 1。' '1'` || return $?
 	else
 		nppstr=12
-		kfactor=3
+		kfactor=1
 	fi
+	[ "$nppstr" -ge 2 ] || { echo " nppstr 至少为 2。"; return 1; }
 
 	mkdir -p Polar
 
@@ -984,12 +754,14 @@ function run_qe_polar_calculation (){
 		scf_status="skipped"
 	else
 		echo " 开始 SCF 计算：${scf_command}"
-		qe_run_stage scf_status . scf.out qe_output_success scf.out -- \
-			mpirun -np "$pw_threads" pw.x -in "$scf_input"
+		qe_run_pw_stage scf_status . scf.out "$pw_threads" "$scf_input" "$calc_prefix" scf
 		stage_rc=$?
 		case "$stage_rc" in 0|1) ;; *) return "$stage_rc" ;; esac
 	fi
 
+	if [ "$scf_status" != failed ]; then
+		qbox_python -m qbox.io.pw_checkpoint insulator "$scf_input" scf.out "$calc_prefix" scf || return 1
+	fi
 	for axis in x y z; do
 		case "$axis" in
 			x) gdir=1 ;;
@@ -997,27 +769,28 @@ function run_qe_polar_calculation (){
 			z) gdir=3 ;;
 		esac
 		infile="Polar/${calc_prefix}.polar-${axis}.nscf.in"
-		if [ "$recalc_completed" == "yes" ] || [ ! -f "$infile" ]; then
-			qe_print_input_generation_header "$infile" "pw.x / Berry phase ${axis} 方向 NSCF"
-			qe_prepare_polar_input "$scf_input" "$infile" "$gdir" "$nppstr" "$kfactor"
+		[ "$scf_status" != failed ] || break
+		if [ "$all_polar_steps_done" != 1 ]; then
+			qe_print_input_generation_header "$infile" "pw.x / Berry phase gdir=$gdir NSCF"
+			qe_prepare_polar_input "$scf_input" "$infile" "$gdir" "$nppstr" "$kfactor" "polar_changed[$axis]" || return 1
 		fi
+		qbox_python -m qbox.io.execution pair "$scf_input" "$infile" nscf || return 1
 	done
 
 	for axis in x y z; do
 		status_var="${axis}_status"
-		if [ "$recalc_completed" == "no" ] && qe_polar_output_success "$axis"; then
+		if [ "$scf_status" == "skipped" ] && [ "${polar_changed[$axis]}" = 0 ] && qe_polar_output_success "$axis"; then
 			echo
-			echo " 跳过 ${axis} 方向 Berry phase NSCF：已有成功的 Polar/polar-${axis}.out。"
+			echo " 跳过 polar-${axis} 的 Berry phase NSCF：已有成功的 Polar/polar-${axis}.out。"
 			printf -v "$status_var" '%s' skipped
 		elif [ "$scf_status" == "failed" ]; then
 			echo
-			echo " 跳过 ${axis} 方向 Berry phase NSCF：SCF 失败。"
+			echo " 跳过 polar-${axis} 的 Berry phase NSCF：SCF 失败。"
 			printf -v "$status_var" '%s' failed
 		else
 			echo
-			echo " 开始 ${axis} 方向 Berry phase NSCF：cd Polar && mpirun -np ${polar_threads} pw.x -in ${calc_prefix}.polar-${axis}.nscf.in 2>&1 | tee polar-${axis}.out"
-			qe_run_stage "$status_var" Polar "polar-${axis}.out" qe_polar_output_success "$axis" -- \
-				mpirun -np "$polar_threads" pw.x -in "${calc_prefix}.polar-${axis}.nscf.in"
+			echo " 开始 polar-${axis} 的 Berry phase NSCF：cd Polar && mpirun -np ${polar_threads} pw.x -in ${calc_prefix}.polar-${axis}.nscf.in 2>&1 | tee polar-${axis}.out"
+			qe_run_pw_stage "$status_var" Polar "polar-${axis}.out" "$polar_threads" "${calc_prefix}.polar-${axis}.nscf.in" "$calc_prefix" "polar-${axis}"
 			stage_rc=$?
 			case "$stage_rc" in 0|1) ;; *) return "$stage_rc" ;; esac
 		fi
@@ -1033,23 +806,19 @@ function run_qe_polar_calculation (){
 	echo
 	echo '=============================== 计算总结报告 ================================='
 	qe_print_status_line 'scf 是否计算成功' "$scf_status"
-	qe_print_status_line 'x 方向极化是否计算成功' "$x_status"
-	qe_print_status_line 'y 方向极化是否计算成功' "$y_status"
-	qe_print_status_line 'z 方向极化是否计算成功' "$z_status"
+	qe_print_status_line 'gdir=1 极化是否计算成功' "$x_status"
+	qe_print_status_line 'gdir=2 极化是否计算成功' "$y_status"
+	qe_print_status_line 'gdir=3 极化是否计算成功' "$z_status"
 	echo '================================================================================'
 	echo
-	echo '=============================== 极化结果摘录 ================================='
-	echo ' x 方向：'
-	qe_print_polarization_summary Polar/polar-x.out
-	echo ' y 方向：'
-	qe_print_polarization_summary Polar/polar-y.out
-	echo ' z 方向：'
-	qe_print_polarization_summary Polar/polar-z.out
-	qe_write_polarization_data
-	echo '================================================================================'
 	if [ "$scf_status" == "failed" ] || [ "$x_status" == "failed" ] || [ "$y_status" == "failed" ] || [ "$z_status" == "failed" ]; then
+		echo " 本轮计算不完整，未生成新的极化汇总。"
 		return 1
 	fi
+	echo '=============================== 极化结果摘录 ================================='
+	qe_write_polarization_data || return 1
+	cat Polar/Polar-data.txt || return 1
+	echo '================================================================================'
 	return 0
 }
  

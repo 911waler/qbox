@@ -120,7 +120,8 @@ class ExistingScfTests(unittest.TestCase):
         candidate = self.write('scf.in', text)
         self.assertEqual(self.discover()[0], [candidate])
         candidate.write_text(text.replace('Fe1', 'Fe_up').replace('Fe2', 'Fe_down'))
-        self.assertEqual(self.discover()[0], [candidate])
+        # Long names are not accepted by the QE species reader.
+        self.assertEqual(self.discover()[0], [])
 
     def test_uniform_rotation_is_accepted_but_supercells_are_not(self):
         rotated = SCF.replace('3 0 0\n0 4 0\n0 0 5', '0 3 0\n-4 0 0\n0 0 5')

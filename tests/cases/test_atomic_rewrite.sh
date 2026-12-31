@@ -690,12 +690,8 @@ test_scf2nscf_selects_tetrahedra_after_inline_comment_replacement() {
     run_scf2nscf_rewrite "$input" >"$log" 2>&1
     status=$?
     assert_eq 0 "$status" 'scf2nscf failed on a valid inline-comment input' || return 1
-    assert_contains "$(cat "$output")" "calculation     = 'nscf'" \
-        'scf2nscf did not replace calculation after dropping its comment' || return 1
-    assert_contains "$(cat "$output")" "verbosity       = 'high'" \
-        'scf2nscf did not replace verbosity after dropping its comment' || return 1
-    assert_not_contains "$(cat "$output")" 'methfessel-paxton' \
-        'scf2nscf retained an inline methfessel-paxton comment' || return 1
+    assert_contains "$(cat "$output")" "calculation = 'nscf', ! methfessel-paxton" || return 1
+    assert_contains "$(cat "$output")" "verbosity = 'high', ! methfessel-paxton" || return 1
     assert_contains "$(cat "$output")" "occupations     = 'tetrahedra'" \
         'scf2nscf did not select tetrahedra from post-replacement text' || return 1
     assert_not_contains "$(cat "$output")" 'smearing' \

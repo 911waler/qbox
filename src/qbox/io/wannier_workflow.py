@@ -6,6 +6,10 @@ import math
 from pathlib import Path
 import re
 
+from .qe_energy import last_level
+from .qe_lattice import BOHR_ANGSTROM
+from .qe_values import number
+
 
 _MODEL_INTEGER_KEYS = ('num_iter', 'dis_num_iter', 'conv_window', 'dis_conv_window')
 _MODEL_REAL_KEYS = ('conv_tol', 'dis_mix_ratio', 'dis_conv_tol')
@@ -18,13 +22,10 @@ def _hash(text):
 def read_fermi_energy(path):
     """Read a reported SCF chemical potential; a band edge is not a Fermi level."""
     text = Path(path).read_text(encoding='utf-8')
-    values = re.findall(r'the\s+Fermi\s+energy\s+is\s+([+\-\d.eEdD]+)\s*ev', text, re.I)
-    if not values:
-        raise ValueError('所选 SCF 输出没有明确的共同费米能；请直接输入，不能用最高占据能级代替。')
-    value = float(values[-1].replace('D', 'e').replace('d', 'e'))
-    if not math.isfinite(value):
-        raise ValueError('SCF 输出费米能不是有限数值')
-    return value
+    value, kind = last_level(text, strict=True)
+    if kind != 'fermi':
+        raise ValueError('所选 SCF 输出没有明确的共同费米能，请手动指定参考能。')
+    return number(value, '费米能')
 
 
 def _win_parts(text):
@@ -129,7 +130,7 @@ def _win_geometry(text):
     _, blocks = _win_parts(text)
     rows = list(blocks.get('unit_cell_cart', []))
     unit = rows.pop(0).lower() if rows and rows[0].lower() in ('angstrom', 'ang', 'bohr') else 'angstrom'
-    factor = 0.529177210903 if unit == 'bohr' else 1.
+    factor = BOHR_ANGSTROM if unit == 'bohr' else 1.
     try:
         cell = [tuple(float(v) * factor for v in row.split()) for row in rows]
         atoms = [(parts[0], tuple(float(v) for v in parts[1:]))
@@ -144,6 +145,7 @@ def _win_geometry(text):
 
 
 def _reference_from_existing(config, text, seed, output_dir):
+    from .wannier_defaults import _excluded
     from .wannier_inputs import parse_qe, build_reference
     if not config.get('reference_source'):
         raise ValueError('已有结果的 QE 对照需要 reference_source 指定原 SCF 输入，以保留完整物理设置。')
@@ -159,24 +161,14 @@ def _reference_from_existing(config, text, seed, output_dir):
     if qe.spin_mode != basis['spin_mode']:
         raise ValueError('QE 对照的 SCF 自旋模式与已有 Wannier 模型不匹配')
     values, _ = _win_parts(text)
-    excluded = set()
-    for token in re.split(r'[,;\s]+', values.get('exclude_bands', '').strip()):
-        if not token:
-            continue
-        match = re.fullmatch(r'(\d+)(?:[-:](\d+))?', token)
-        if not match:
-            raise ValueError('已有 win 的 exclude_bands 格式无效')
-        first, last = int(match[1]), int(match[2] or match[1])
-        if first < 1 or last < first or last - first > 100000:
-            raise ValueError('已有 win 的 exclude_bands 范围无效')
-        excluded.update(range(first, last + 1))
-    total_bands = basis['nbnd'] + len(excluded)
-    if excluded and max(excluded) > total_bands:
+    excluded, highest = _excluded(values.get('exclude_bands'))
+    total_bands = basis['nbnd'] + excluded
+    if highest > total_bands:
         raise ValueError('已有 win 的 exclude_bands 超出重建的 QE 能带数')
     reference_parameters = {**config.get('parameters', {}), 'nbnd': total_bands}
     result = build_reference(qe, seed, reference_parameters,
                              run_root=config.get('run_root'), output_dir=output_dir,
-                             spin_channel=values.get('spin') if qe.spin_mode == 'collinear' else None)
+                             spin_channel=values['spin'].lower() if qe.spin_mode == 'collinear' else None)
     for name in result:
         if (output_dir / name).resolve() == reference:
             raise ValueError('QE 对照输出不得覆盖来源 SCF；请调整来源或文件名称。')
@@ -269,7 +261,7 @@ def _data_check(root, seed, basis, flags):
         required.append(seed + '.spn')
     if flags.get('write_uHu'):
         required.append(seed + '.uHu')
-    missing = [name for name in required if not (root / name).is_file()]
+    missing = [name for name in required if not (root / name).is_file() or not (root / name).stat().st_size]
     unreadable = []
     eig = root / (seed + '.eig')
     if eig.is_file():
@@ -316,14 +308,31 @@ def _data_check(root, seed, basis, flags):
         channel = 'NC' if basis['spin_mode'] == 'spinor' else ('2' if basis.get('spin') == 'down' else '1')
         for index in range(1, nk + 1):
             name = f'UNK{index:05d}.{channel}'
-            if not (root / name).is_file():
+            if not (root / name).is_file() or not (root / name).stat().st_size:
                 missing.append(name)
     for name in required:
-        if name.endswith(('.chk', '.spn', '.uHu')) and (root / name).is_file():
+        if name.endswith(('.chk', '.spn', '.uHu')) and name not in missing:
             unreadable.append(name)
     return {'missing': missing, 'binary_dimensions_unverified': unreadable,
             'provenance': '未验证：同名文件不能证明 checkpoint 与矩阵规范一致',
             'status': '需先补齐数据' if missing else '文件存在及可读维度检查通过；计算与规范未验证'}
+
+
+def _check_saved_uhu(inputs, output_dir, win):
+    """Check the QE data that pw2wannier90 would actually read from this directory."""
+    from .ldos_identity import control_identity
+    from .pp_inputs import saved_model
+
+    if not inputs.get('prefix'):
+        raise ValueError('补写 uHu 需要原 .pw2wan 中的 QE prefix，无法按 Wannier seed 推定。')
+    prefix, directory = control_identity(inputs, output_dir)
+    # A 1x1x1 mesh alone does not imply Gamma-only wavefunctions.
+    flags = saved_model(prefix, directory)
+    if flags.get('gamma_only', win.get('gamma_only', '').lower().strip('.') in ('true', 't')):
+        raise ValueError('QE 7.5 不支持从 Γ 专用波函数补写 uHu，请先核对原 NSCF 和模型。')
+    if flags.get('uspp') or flags.get('paw'):
+        raise ValueError('QE 7.5 不支持从 USPP 或 PAW 波函数补写 uHu，需要模守恒赝势。')
+    return {'gamma_only', 'uspp', 'paw'} <= flags.keys()
 
 
 def _prepare_existing(config, output_dir):
@@ -343,7 +352,7 @@ def _prepare_existing(config, output_dir):
     original = source.read_text(encoding='utf-8')
     basis = _existing_basis(original)
     values, blocks = _win_parts(original)
-    basis['spin'] = values.get('spin', '')
+    basis['spin'] = values.get('spin', '').lower()
     for key in _MODEL_INTEGER_KEYS:
         if config.get(key) is not None and type(config[key]) is not int:
             raise ValueError(f'已有模型参数 {key} 必须保留原整数值；如需调整请转入重建流程。')
@@ -375,19 +384,26 @@ def _prepare_existing(config, output_dir):
                              basis['spin_mode'], config.get('version', '3.1.0'))
     base = _basis(original)
     files = {seed + '.win': base + '\n' + '\n'.join(profile.win_lines) + '\n'}
+    config.pop('reference_warning', None)
     if 'qe_bands' in config.get('tasks', []):
-        files.update(_reference_from_existing(config, original, seed, output_dir))
+        from .wannier_inputs import ReferenceUnavailable
+        try:
+            files.update(_reference_from_existing(config, original, seed, output_dir))
+        except ReferenceUnavailable as exc:
+            config['reference_warning'] = f'保留 Wannier 插值，未生成 QE 对照路径。{exc}'
     checks = _data_check(output_dir, seed, basis, profile.pw2_flags)
-    extra_needed = any(name.endswith(('.uHu', '.spn')) or name.startswith('UNK') for name in checks['missing'])
+    missing_unk = any(re.fullmatch(r'UNK\d+\.(?:1|2|NC)', name) for name in checks['missing'])
+    extra_needed = missing_unk or any(name.endswith(('.uHu', '.spn')) for name in checks['missing'])
     pw2 = output_dir / (seed + '.pw2wan')
     inputs = {}
+    uhu_checked = False
     if extra_needed:
         if pw2.is_file():
             from .wannier_inputs import rewrite_namelists, parse_namelists
-            flags = dict(profile.pw2_flags)
-            flags.update(write_amn=False, write_mmn=False)
             interface = pw2.read_text(encoding='utf-8')
             inputs = parse_namelists(interface).get('inputpp', {})
+            if str(inputs.get('wan_mode', 'standalone')).lower() != 'standalone' or inputs.get('irr_bz'):
+                raise ValueError('补导出需要原全网格 standalone 接口。库模式和不可约网格不能单独补写这些文件。')
             if inputs.get('seedname') != seed:
                 raise ValueError('补导出接口的 seedname 与已有 Wannier seed 不匹配')
             expected_spin = basis['spin'] if basis['spin_mode'] == 'collinear' else 'none'
@@ -395,6 +411,15 @@ def _prepare_existing(config, output_dir):
                 raise ValueError('补导出接口的自旋通道与已有 win 不匹配')
             if not (output_dir / (seed + '.nnkp')).is_file():
                 checks['missing'].append(seed + '.nnkp')
+            # pw2wannier90 defaults to write_eig=.true.. Preserve the energies
+            # associated with the existing gauge and disable old export flags.
+            missing = checks['missing']
+            flags = {key: False for key in inputs if key.startswith('write_')}
+            flags.update(write_amn=False, write_mmn=False, write_eig=False,
+                         write_spn=seed + '.spn' in missing, write_uhu=seed + '.uHu' in missing,
+                         write_unk=missing_unk)
+            if flags['write_uhu']:
+                uhu_checked = _check_saved_uhu(inputs, output_dir, values)
             files[pw2.name] = rewrite_namelists(interface, {'inputpp': flags})
 
     notes = summary_lines(config, seed=seed, version=config.get('version', '3.1.0'),
@@ -414,6 +439,13 @@ def _prepare_existing(config, output_dir):
     if extra_needed:
         notes.extend([f'补导出须保留同一批原 NSCF 波函数、{seed}.nnkp 及原 prefix/outdir/自旋通道；波函数丢失时须重建模型和全部接口矩阵。',
                       f'Supplementary export requires the same original NSCF wavefunctions, {seed}.nnkp and prefix/outdir/spin channel; missing wavefunctions require rebuilding the model and all interface matrices.'])
+        if missing_unk:
+            notes.append('补写 UNK 会重新导出该通道的所有网格点，请先备份已有 UNK。 / Back up UNK files before regenerating the full channel.')
+        if seed + '.uHu' in checks['missing']:
+            notes.append('QE 7.5 补写 uHu 需要模守恒赝势和非 Γ 专用波函数。 / uHu requires norm-conserving potentials and non-Gamma-only wavefunctions.')
+            if not uhu_checked:
+                notes.append('未找到完整的 QE 保存标志，请在补写 uHu 前核对原 NSCF 的 gamma_only、uspp 和 paw。'
+                             ' / Verify gamma_only, uspp and paw in the original NSCF data before exporting uHu.')
         if pw2.name in files:
             steps.append(interface_step(seed, basis['spin'] or None))
         else:

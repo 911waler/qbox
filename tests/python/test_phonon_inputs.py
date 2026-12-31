@@ -25,7 +25,8 @@ CELL_PARAMETERS angstrom
 ATOMIC_POSITIONS crystal
 C 0.25 0.25 0.5 0 0 0
 O 0.5 0.5 0.5 1 1 1
-K_POINTS gamma
+K_POINTS automatic
+1 1 1 0 0 0
 """
 PATH_DATA = {'coordinate_system': 'crystal',
              'qpoints': [(0., 0., 0.), (.5, 0., 0.), (.5, .5, 0.)]}
@@ -82,6 +83,11 @@ class PhononInputTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '不存在'):
             load_scf(self.root / 'missing.in')
         self.assertEqual(list(self.root.glob('*.ph.in')), [])
+
+    def test_real_wavefunction_gamma_shortcut_is_not_a_ph_basis(self):
+        scf = self.load(SCF.replace("automatic\n1 1 1 0 0 0", "gamma"))
+        with self.assertRaisesRegex(ValueError, "K_POINTS gamma"):
+            generate_inputs(scf, PhononSettings())
 
     def test_gamma_has_title_actual_saved_data_and_ordered_masses(self):
         files = generate_inputs(self.load(), PhononSettings())
@@ -297,7 +303,7 @@ class PhononInputTests(unittest.TestCase):
         for label in ('C', 'O'):
             (default_dir / (label + '.upf')).write_text('<UPF><PP_HEADER pseudo_type="NC" functional="LDA"/></UPF>')
         scf = self.load(SCF.replace(", pseudo_dir='./pseudo'", ''))
-        with patch.dict(os.environ, {}, clear=True), patch('pathlib.Path.home', return_value=self.root / 'home'):
+        with patch.dict(os.environ, {"HOME": str(self.root / "home")}, clear=True):
             files = generate_inputs(scf, PhononSettings(task='raman'))
         self.assertIn('lraman = .true.', files['actual.ph.in'])
 

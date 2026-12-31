@@ -4,7 +4,11 @@
 function pwin (){
     local -a qe_rows=()
 	local pwin_gen_status pwin_context_status pwin_submenu_status
-	local -a magarr=()
+	local -a magarr=() pwin_xc_rows=('1) PBE' '2) PBE0' '4) HSE06（QE hse）' '5) pz' '6) 继承 UPF 泛函')
+	local pwin_nbnd_raw pwin_exx_grid="${PWIN_DEFAULT_EXX_GRID:-auto}" pwin_show_exx=0
+	local pwin_mag_mode=fraction pwin_total="${PWIN_DEFAULT_TOT_MAGNETIZATION:-}"
+	local pwin_soc_dir pwin_soc_cutoff QE_VALIDATED_SPECIES_DIR=""
+	local -A pwin_soc_files=()
 
 #check the input file
 if [ -z "$fname1" ]; then
@@ -34,7 +38,9 @@ fname1="$QE_STRUCT_INPUT"
 #Define pwin menu
 systype='Semi-conductor'
 rtask='energy'
-func='PBE'
+func="${PWIN_DEFAULT_FUNC:-UPF}"
+func="${func^^}"
+if [ "$func" = PZ ]; then func=pz; fi
 dispcorr='None'
 dipcorr='None'
 dftu='No'
@@ -73,6 +79,8 @@ esac
 pwin_diago_thr_init="${PWIN_DEFAULT_DIAGO_THR_INIT:-1.D-8}"
 pseudolib="${PWIN_DEFAULT_PSEUDOLIB:-SSSP}"
 case "$pseudolib" in
+	SOC)
+		qe_load_soc_pseudos || { qe_release_structure_context_with_status 1; return 1; } ;;
 	SSSP|PD04|SG15) ;;
 	*) pseudolib='SSSP' ;;
 esac
@@ -82,18 +90,6 @@ esac
 if [[ -n "$PRESET_RTASK" ]]; then
   rtask="$PRESET_RTASK"
 fi
-if [[ "$rtask" == "bands" && -n "$PWIN_DEFAULT_BANDS_NBND" ]]; then
-	nbnd="$PWIN_DEFAULT_BANDS_NBND"
-fi
-
-
-
-
-
-
-
-
-
 if [[ -z "$PRESET_RTASK" && "$NONINTERACTIVE_PWIN" != "1" ]]; then
 	qe_pwin_select_task || {
 		if qe_use_terminal_menu && [ -z "${QE_DIRECT_ACTION:-}" ] && [ "${RETURN_TO_EXEC_CALC:-}" != 1 ] &&
@@ -104,6 +100,16 @@ if [[ -z "$PRESET_RTASK" && "$NONINTERACTIVE_PWIN" != "1" ]]; then
 		fi
 		qe_release_structure_context_with_status 1
 		return $?
+	}
+fi
+if [ "$rtask" = nscf ]; then
+	systype='NSCF-auto'
+	pwin_nosym='Auto'
+fi
+if [[ "$rtask" = bands && "${PWIN_DEFAULT_BANDS_NBND:-Default}" != Default ]]; then
+	nbnd="$(qe_positive_nbnd "$PWIN_DEFAULT_BANDS_NBND")" || {
+		qe_release_structure_context_with_status 1
+		return 1
 	}
 fi
 
@@ -143,9 +149,20 @@ while [[ "$pwin_arg" != "14" ]]; do
 		"0")
 			qe_generate_pw_input
 			pwin_gen_status=$?
-			[ "$pwin_gen_status" -ne 0 ] || echo ' 输入文件已在当前文件夹生成。'
-			qe_release_structure_context_with_status "$pwin_gen_status"
-			return $?
+			if [ "$pwin_gen_status" -eq 125 ] && [ "${NONINTERACTIVE_PWIN:-}" != 1 ]; then
+				qe_pwin_menu
+			else
+				if [ "$pwin_gen_status" -eq 0 ]; then
+					if [ "$dftu" = No ]; then
+						echo ' 输入文件已在当前文件夹生成。'
+					else
+						echo " 已生成未完成的 $dftu 模板 $QE_TASK_OUTPUT。请先填写 HUBBARD 中的物种、轨道、位点及参数（eV），再启动计算。" >&2
+						if [ "${RETURN_TO_EXEC_CALC:-}" = 1 ]; then pwin_gen_status=1; fi
+					fi
+				fi
+				qe_release_structure_context_with_status "$pwin_gen_status"
+				return $?
+			fi
 			;;
 		"1")
 			PS3=''
@@ -157,8 +174,14 @@ while [[ "$pwin_arg" != "14" ]]; do
 				"掺杂体系：费米面穿过能带，occupations='smearing'，smearing='marzari-vanderbilt'，degauss=0.01 Ry"
 				"分子：occupations='fixed'，无展宽，assume_isolated='martyna-tuckerman'"
 			)
+			if [ "$rtask" = nscf ]; then
+				systype_array+=("自动积分：普通网格用四面体法，Gamma 单点用 fixed，标量未满带改用展宽"
+					"四面体法：occupations='tetrahedra'，需要自动积分网格")
+			fi
 			while qe_select_label isystype '设置体系类型' '' "${systype_array[@]}"; do
 				case $isystype in
+					自动积分*) systype=NSCF-auto; qe_pwin_menu; break ;;
+					四面体法*) systype=Tetrahedra; qe_pwin_menu; break ;;
 					绝缘体*)
 						systype="Insulator"
 						qe_pwin_menu
@@ -196,7 +219,7 @@ while [[ "$pwin_arg" != "14" ]]; do
 			;;
 		"3")
             if qe_use_terminal_menu; then
-                qe_terminal_pick ifunc '选择理论方法 / 泛函' '' '' '1) PBE' '2) PBE0' '4) HSE06' '5) pz' || {
+                qe_terminal_pick ifunc '选择理论方法 / 泛函' '' '' "${pwin_xc_rows[@]}" || {
                     pwin_submenu_status=$?
                     if [ "$pwin_submenu_status" != 125 ]; then
                         qe_release_structure_context_with_status "$pwin_submenu_status"
@@ -205,8 +228,8 @@ while [[ "$pwin_arg" != "14" ]]; do
                     ifunc=''
                 }
             else
-                printf ' %s\n' '1) PBE' '2) PBE0' '4) HSE06' '5) pz'
-                if ! qe_read_choice ifunc '1 2 4 5' ' 请输入有效编号 1、2、4 或 5；原选项 3 已移除。'; then
+                printf ' %s\n' "${pwin_xc_rows[@]}"
+                if ! qe_read_choice ifunc '1 2 4 5 6' ' 请输入有效编号 1、2、4、5 或 6。'; then
                     qe_release_structure_context_with_status 1
                     return $?
                 fi
@@ -216,59 +239,52 @@ while [[ "$pwin_arg" != "14" ]]; do
                 2) func='PBE0' ;;
                 4) func='HSE06' ;;
                 5) func='pz' ;;
+                6) func='UPF' ;;
             esac
             qe_pwin_menu
             ;;
+		"4")
+			qe_pwin_exchange_grid || {
+				pwin_submenu_status=$?
+				if [ "$pwin_submenu_status" != 125 ]; then
+					qe_release_structure_context_with_status "$pwin_submenu_status"
+					return $?
+				fi
+			}
+			qe_pwin_menu
+			;;
 		"8")
-			qe_read_field value ' K 点网格（例如 2,2,1；Gamma 单点输入 gamma）：' || {
+			if [ "$rtask" = nscf ]; then
+				qe_read_kpmesh nscf_kpmesh
+			else
+				qe_read_kpmesh kpmesh
+			fi || {
 				qe_release_structure_context_with_status "$?"
 				return $?
 			}
-			while [ -z "$value" ]; do
-					echo
-					qe_read_field value '  请重新输入三个方向的 K 点网格，例如 2,2,1' || {
-						qe_release_structure_context_with_status "$?"
-						return $?
-					}
-			done
-
-			if [ "$value" = "gamma" ];
-			then
-				value='gamma'
-			else
-				value=`echo $value|awk -F , '{printf "%d*%d*%d\n",$1,$2,$3}'`
-			fi
-			if [ "$rtask" == "nscf" ]; then
-				nscf_kpmesh="$value"
-			else
-				kpmesh="$value"
-			fi
 			echo '完成！'
 			qe_pwin_menu
 			;;
 		"9")
-			qe_read_field nbnd ' 能带数 nbnd（例如 50；回车使用 pw.x 默认值）：' || {
-				qe_release_structure_context_with_status "$?"
-				return $?
-			}
-			if [ -z "$nbnd" ]; then nbnd='Default'; fi
-			echo '完成！'
+			while true; do
+				qe_read_field pwin_nbnd_raw ' 能带数 nbnd（正整数，例如 50。回车恢复自动推荐）：' || {
+					[ "$?" = 125 ] && break
+					qe_release_structure_context_with_status 1
+					return $?
+				}
+				if [ -z "$pwin_nbnd_raw" ] || [ "$pwin_nbnd_raw" = Default ]; then
+					nbnd='Default'
+				else
+					pwin_nbnd_raw="$(qe_positive_nbnd "$pwin_nbnd_raw")" || continue
+					nbnd="$pwin_nbnd_raw"
+				fi
+				break
+			done
 			qe_pwin_menu
 			;;
 		"10")
-			PS3=''
-			pseudolib_array=("SSSP" "PD04" "SG15")
-			while qe_select_label ipseudolib '选择赝势库' '' "${pseudolib_array[@]}"; do
-				case $ipseudolib in
-					"SSSP"|"PD04"|"SG15")
-						pseudolib="$ipseudolib"
-						qe_pwin_menu
-						break
-						;;
-					*) echo "请输入有效的功能编号..." >&2
-						;;
-				esac
-			done
+			qe_select_pseudolib || :
+			qe_pwin_menu
 			;;
 		"11")
 			qe_pwin_cutoff_menu
@@ -373,14 +389,77 @@ function qe_pwin_select_task (){
 	return 0
 }
 
+function qe_pwin_exchange_grid (){
+	local raw grid
+	while true; do
+		qe_read_field raw " EXX 的 q 网格，输入 2,2,1 或 auto 跟随 k 网格。回车保留 $pwin_exx_grid。" || return $?
+		case "$raw" in
+			'') return 0 ;;
+			auto|AUTO) pwin_exx_grid=auto; return 0 ;;
+		esac
+		grid="$(qbox_python -m qbox.io.pw_edits --grid "$raw")" || continue
+		[ "$grid" != gamma ] || grid='1*1*1'
+		pwin_exx_grid="$grid"
+		return 0
+	done
+}
+
+function qe_pwin_magnetization_menu (){
+	local i selected raw choices unit next mode_id=$((ntyp+1)) total_id=$((ntyp+2)) nelec
+	local -a rows
+	while true; do
+		if [ "$pwin_mag_mode" = fraction ]; then
+			unit='自旋极化率（每价电子，严格在 -1 与 1 之间）'
+			next='逐原子磁矩（μB）'
+		else
+			unit='逐原子磁矩（μB）'
+			next='自旋极化率'
+		fi
+		choices='q 0'
+		rows=()
+		for ((i=1; i<=ntyp; i++)); do
+			rows+=("$i) ${atmtype[$i]}   $unit：${magarr[$i]:-0}   原子数：${Natmtype[$i]}")
+			choices+=" $i"
+		done
+		rows+=("$mode_id) 全部切换为$next，清空已填磁矩"
+			"$total_id) 指定总磁矩，替代逐类初始值（当前：${pwin_total:-未指定}）"
+			'0) 返回')
+		if qe_use_terminal_menu; then
+			qe_terminal_pick selected '统一设置初始磁矩，反铁磁态请拆分物种。逐类赋值会取消总磁矩约束' 0 '' "${rows[@]}" || return $?
+		else
+			printf '%s\n' ' 反铁磁态请拆分物种。逐类赋值会取消总磁矩约束。' "${rows[@]}" ' 请输入编号，或 q 返回。'
+			qe_read_choice selected "$choices $mode_id $total_id" ' 请输入有效编号，或 q 返回。' || return 1
+		fi
+		case "$selected" in
+			0|q) return 0 ;;
+			"$mode_id")
+				if [ "$pwin_mag_mode" = fraction ]; then pwin_mag_mode=site; else pwin_mag_mode=fraction; fi
+				magarr=()
+				pwin_total=''
+				;;
+			"$total_id")
+				nelec="$(qe_estimate_nelec_from_current_pwin_context)" || continue
+				qe_read_total_moment pwin_total "$nelec" "$(qe_pwin_occupation)" || { [ "$?" = 125 ] && continue; return 1; }
+				magarr=()
+				;;
+			*)
+				qe_read_field raw " 请输入 ${atmtype[$selected]} 的$unit" || { [ "$?" = 125 ] && continue; return 1; }
+				qbox_python -m qbox.io.pw_spin check "$pwin_mag_mode" "$raw" || continue
+				magarr[$selected]="$raw"
+				pwin_total=''
+				;;
+		esac
+	done
+}
+
 function qe_pwin_advanced_menu (){
-	local adv_choice idispcorr idipcorr iatmtype magval idftu inosym idiago value mag_type_choices
+	local adv_choice idispcorr idipcorr idftu inosym idiago value
 	while true; do
 		echo
 		local -a advanced=(
 			"1) 设置色散校正，当前：$dispcorr"
 			"2) 设置表面偶极校正，当前：$dipcorr"
-			"3) 设置原子初始磁矩"
+			"3) 设置原子初始磁矩或限定总磁矩"
 			"4) 设置 DFT+U，当前：$dftu"
 			"5) 设置 nosym 模式，当前：$pwin_nosym"
 			"6) 设置 diagonalization，当前：$(pwin_diagonalization_label)"
@@ -395,8 +474,8 @@ function qe_pwin_advanced_menu (){
 			1)
 				PS3=""
 				dispcorr_array=("不使用" "DFT-D2" "DFT-D3" "DFT-D3(BJ)")
-				echo "注意：DFT-D3 和 DFT-D3(BJ) 与声子计算不兼容；DFT-D2 支持声子计算。"
-				while qe_select_label idispcorr '色散校正（声子计算不支持 DFT-D3 及 DFT-D3(BJ)）' '' "${dispcorr_array[@]}"; do
+				echo "DFT-D3 和 DFT-D3(BJ) 声子计算需要与当前结构及色散参数配套的 Hessian。"
+				while qe_select_label idispcorr '色散校正' '' "${dispcorr_array[@]}"; do
 					case $idispcorr in
 					"不使用") dispcorr='None'; break ;;
 					"DFT-D2") dispcorr='DFT-D2'; break ;;
@@ -408,53 +487,27 @@ function qe_pwin_advanced_menu (){
 				;;
 			2)
 				PS3=''
-				dipcorr_array=("不使用" "saw-like potential" "ESM-bc1 (推荐)")
+				dipcorr_array=("不使用" "saw-like potential（零外场，自动估算真空区）" "ESM-bc1 (推荐)")
 				while qe_select_label idipcorr '表面偶极校正' '' "${dipcorr_array[@]}"; do
 					case $idipcorr in
 						"不使用") dipcorr='None'; break ;;
-						"saw-like potential") dipcorr='saw-like potential'; break ;;
+						"saw-like potential（零外场，自动估算真空区）") dipcorr='saw-like potential'; break ;;
 						"ESM-bc1 (推荐)") dipcorr='ESM-bc1 (recommend)'; break ;;
 						*) echo "请输入有效的功能编号..." >&2 ;;
 					esac
 				done
 				;;
 			3)
-				local -a species_rows
-				mag_type_choices='q'
-				for ((i=1;i<=${#atmtype[@]};i++)); do
-					magarr[$i]=${magarr[$i]:-0}
-					mag_type_choices+=" $i"
-				done
-				while true; do
-					species_rows=()
-					for ((i=1;i<=${#atmtype[@]};i++)); do
-						species_rows+=("$i) ${atmtype[$i]}   磁矩：${magarr[$i]}   原子数：${Natmtype[$i]}")
-					done
-					if qe_use_terminal_menu; then
-						qe_terminal_pick iatmtype '设置初始磁矩（-1 到 1，反铁磁态请拆分原子类型）' 0 '' \
-							"${species_rows[@]}" '0) 返回' || return $?
-						[ "$iatmtype" = 0 ] && break
-					else
-						printf '%s\n' ' 设置初始磁矩：' "${species_rows[@]}" \
-							' * 磁矩定义为 (nalpha-nbeta)/(nalpha+nbeta)，范围为 -1 到 1。' \
-							' * 如果要设置反铁磁态，需要将同类原子拆成两组，并分别设置为 -n 和 n。' \
-							' 请输入需要设置磁矩的原子类型编号，或 q 返回。'
-						qe_read_choice iatmtype "$mag_type_choices" ' 请输入有效的原子类型编号，或 q 返回。' || return 1
-						[ "$iatmtype" = q ] && break
-					fi
-					qe_read_field magval ' 请输入磁矩，例如 0.5' || { [ "$?" = 125 ] && continue; return 1; }
-					magarr[$iatmtype]=$magval
-				done
+				qe_pwin_magnetization_menu || return $?
 				;;
 			4)
 				PS3=''
 				dftu_array=("不使用" "DFT+U" "DFT+U+V")
 				echo '注意：当前脚本未针对 gamma 点实现 DFT+U。'
-				while qe_select_label idftu 'DFT+U 设置（生成后请核对 U、V 占位值）' '' "${dftu_array[@]}"; do
+				while qe_select_label idftu 'DFT+U 设置（仅生成未完成模板，填写参数前不能执行）' '' "${dftu_array[@]}"; do
 					case $idftu in
 						"不使用") dftu='No'; break ;;
-						"DFT+U") dftu='DFT+U'; echo ' 当前有效 U 参数为占位值，请手动修改输入文件。'; echo; break ;;
-						"DFT+U+V") dftu='DFT+U+V'; echo ' 当前 U 和 V 参数为占位值，请手动修改输入文件。'; echo; break ;;
+						"DFT+U"|"DFT+U+V") dftu="$idftu"; echo ' 只生成模板。请根据实际体系填写 HUBBARD 参数。'; break ;;
 						*) echo "请输入有效的功能编号..." >&2 ;;
 					esac
 				done
@@ -462,8 +515,10 @@ function qe_pwin_advanced_menu (){
 			5)
 				PS3=''
 				nosym_array=("不开启 nosym，保持 QE 默认 nosym=.false." "开启 nosym=.true.")
+				if [ "$rtask" = nscf ]; then nosym_array+=("自动，普通网格用 nosym 和 noinv 保留全部 k 点"); fi
 				while qe_select_label inosym '设置 nosym' '' "${nosym_array[@]}"; do
 					case $inosym in
+						"自动，普通网格"*) pwin_nosym='Auto'; break ;;
 						"不开启 nosym"*) pwin_nosym='No'; break ;;
 						"开启 nosym"*) pwin_nosym='Yes'; break ;;
 						*) echo "请输入有效的功能编号..." >&2 ;;
@@ -575,64 +630,42 @@ function qe_pwin_advanced_menu (){
 
 function qe_pwin_refresh_cutoff_values (){
 	local pwin_cutoffs
-	pwin_cutoffs=`default_cutoffs_from_pseudos 35.0 400.0`
-	pwin_default_ecutwfc=`echo "$pwin_cutoffs" | awk '{print $1}'`
-	pwin_default_ecutrho=`echo "$pwin_cutoffs" | awk '{print $2}'`
-	if [ -n "$pwin_ecutwfc_override" ]; then
-		pwin_current_ecutwfc="$pwin_ecutwfc_override"
-	else
-		pwin_current_ecutwfc="$pwin_default_ecutwfc"
-	fi
-	if [ -n "$pwin_ecutrho_override" ]; then
-		pwin_current_ecutrho="$pwin_ecutrho_override"
-	else
-		pwin_current_ecutrho="$pwin_default_ecutrho"
-	fi
+	pwin_cutoffs="$(default_cutoffs_from_pseudos 35 400 "$pwin_ecutwfc_override" "$pwin_ecutrho_override")" || return 1
+	read -r pwin_default_ecutwfc pwin_default_ecutrho pwin_cutoff_level pwin_cutoff_summary <<< "$pwin_cutoffs"
+	pwin_current_ecutwfc="${pwin_ecutwfc_override:-$pwin_default_ecutwfc}"
+	pwin_current_ecutrho="${pwin_ecutrho_override:-$pwin_default_ecutrho}"
 }
 
 function qe_pwin_cutoff_label (){
-	qe_pwin_refresh_cutoff_values
-	if [ -z "$pwin_ecutwfc_override" ] && [ -z "$pwin_ecutrho_override" ]; then
-		echo "默认 ecutwfc=${pwin_default_ecutwfc} Ry，ecutrho=${pwin_default_ecutrho} Ry"
-	else
-		echo "ecutwfc=${pwin_current_ecutwfc} Ry，ecutrho=${pwin_current_ecutrho} Ry（默认 ${pwin_default_ecutwfc}/${pwin_default_ecutrho} Ry）"
-	fi
+	qe_pwin_refresh_cutoff_values 2>/dev/null || { echo "当前赝势不可用，请检查赝势库"; return; }
+	printf '%s\n' "$pwin_cutoff_summary"
 }
 
 function qe_pwin_cutoff_menu (){
-	local cutoff_choice cutoff_value
+	local cutoff_choice cutoff_value key current
 	while true; do
-		qe_pwin_refresh_cutoff_values
+		qe_pwin_refresh_cutoff_values || return 0
 		echo
-		qe_menu_read cutoff_choice '截断能设置（Ry）' 4 '' \
+		qe_menu_read cutoff_choice "$pwin_cutoff_summary" 4 '' \
 			"1) 设置 ecutwfc，当前：$pwin_current_ecutwfc" \
 			"2) 设置 ecutrho，当前：$pwin_current_ecutrho" \
-			"3) 恢复赝势推荐值 ecutwfc=$pwin_default_ecutwfc，ecutrho=$pwin_default_ecutrho" '4) 返回' || return $?
+			"3) 恢复默认值 ecutwfc=$pwin_default_ecutwfc，ecutrho=$pwin_default_ecutrho" '4) 返回' || return $?
 		case "$cutoff_choice" in
-			1)
-				qe_read_field cutoff_value " 请输入 ecutwfc，单位 Ry。直接回车保留当前值 ${pwin_current_ecutwfc}。" || { [ "$?" = 125 ] && continue; return 1; }
-				if [ -n "$cutoff_value" ]; then
-					if echo "$cutoff_value" | awk 'NF==1 && $1 ~ /^[0-9]+([.][0-9]+)?$/ && $1 > 0 {exit 0} {exit 1}'; then
-						pwin_ecutwfc_override="$cutoff_value"
-					else
-						echo ' 输入无效，保留原设置。'
-					fi
+			1|2)
+				if [ "$cutoff_choice" = 1 ]; then
+					key=ecutwfc current="$pwin_current_ecutwfc"
+				else
+					key=ecutrho current="$pwin_current_ecutrho"
 				fi
-				;;
-			2)
-				qe_read_field cutoff_value " 请输入 ecutrho，单位 Ry。直接回车保留当前值 ${pwin_current_ecutrho}。" || { [ "$?" = 125 ] && continue; return 1; }
-				if [ -n "$cutoff_value" ]; then
-					if echo "$cutoff_value" | awk 'NF==1 && $1 ~ /^[0-9]+([.][0-9]+)?$/ && $1 > 0 {exit 0} {exit 1}'; then
-						pwin_ecutrho_override="$cutoff_value"
-					else
-						echo ' 输入无效，保留原设置。'
-					fi
-				fi
+				qe_read_field cutoff_value " 请输入 $key，单位 Ry。直接回车保留当前值 $current。" || { [ "$?" = 125 ] && continue; return 1; }
+				[ -n "$cutoff_value" ] || continue
+				qbox_python -m qbox.io.upf_valence value "$cutoff_value" || continue
+				printf -v "pwin_${key}_override" '%s' "$cutoff_value"
 				;;
 			3)
 				pwin_ecutwfc_override=''
 				pwin_ecutrho_override=''
-				echo ' 已恢复为当前赝势推荐默认值。'
+				echo ' 已恢复为当前赝势库的默认值。'
 				;;
 			4)
 				break
@@ -645,64 +678,66 @@ function qe_pwin_cutoff_menu (){
 }
 
 function qe_pwin_menu (){
-    qe_rows=()
+	local section=scf xc="$func" sampling
+	local QE_VALIDATED_SPECIES_DIR="" QE_VALIDATED_SPECIES_XC=""
+	qe_rows=()
 	qe_menu_row " 0) 立即生成输入文件"
-	if [ "$rtask" == "bands" ]; then
-		qe_use_terminal_menu || echo "------------------------------ band 参数 ------------------------------"
-		qe_menu_row " 1) 设置体系类型，当前：$systype"
-		qe_menu_row " 3) 选择理论方法/泛函，当前：$func"
-		qe_menu_row " 9) 设置能带数 nbnd，当前：$(pwin_nbnd_label)"
-		qe_menu_row " 10) 选择赝势库，当前：$pseudolib"
-		qe_menu_row " 11) 设置 ecutwfc/ecutrho，当前：$(qe_pwin_cutoff_label)"
-		qe_menu_row " 12) 高级设置"
-		if [ "$band_kpath_mode" == "spacing" ]; then
-			[ "$PWIN_LOCK_BANDS_KPATH" == "1" ] || qe_menu_row " 13) 设置 bands 高对称路径采样，当前：按间距 ${band_kpath_spacing} 1/Angstrom"
-		else
-			[ "$PWIN_LOCK_BANDS_KPATH" == "1" ] || qe_menu_row " 13) 设置 bands 高对称路径采样，当前：每段固定 ${band_kpath_points} 点"
+	case "$rtask" in
+		bands) section=band ;;
+		nscf) section=nscf ;;
+		*optimization*) section=relax ;;
+	esac
+	qe_use_terminal_menu || echo "------------------------------ $section 参数 ------------------------------"
+	# Share this preview selection between the XC, nbnd and cutoff rows.
+	# Generation revalidates it after any change of library or file.
+	qe_validate_selected_species "$pseudolib" 2>/dev/null || QE_VALIDATED_SPECIES_XC='不可用'
+	if [ "$func" = UPF ]; then xc='继承'; fi
+	local occ_label preview_nelec='' preview_filling='' preview_initial=''
+	if preview_nelec="$(qe_estimate_nelec_from_current_pwin_context 2>/dev/null)"; then
+		preview_filling="$(qbox_python -m qbox.io.pw_spin filling "$preview_nelec" 2>/dev/null)" || preview_filling=''
+		if (( ${#magarr[@]} )); then
+			preview_initial="$(qe_pwin_initial_values 2>/dev/null)" || preview_filling=''
 		fi
-	elif [ "$rtask" == "nscf" ]; then
-		qe_use_terminal_menu || echo "------------------------------ nscf 参数 ------------------------------"
-		qe_menu_row " 1) 设置体系类型，当前：$systype"
-		qe_menu_row " 3) 选择理论方法/泛函，当前：$func"
-		qe_menu_row " 8) 设置 NSCF K 点网格，当前：$nscf_kpmesh（默认 SCF 网格 $kpmesh 的 2 倍）"
-		qe_menu_row " 9) 设置能带数 nbnd，当前：$(pwin_nbnd_label)"
-		qe_menu_row " 10) 选择赝势库，当前：$pseudolib"
-		qe_menu_row " 11) 设置 ecutwfc/ecutrho，当前：$(qe_pwin_cutoff_label)"
-		qe_menu_row " 12) 高级设置"
-	elif [ "$rtask" == "structural optimization(relax)" ] || [ "$rtask" == "cell optimization(vc-relax)" ] || [ "$rtask" == "cell optimization for 2D materials" ]; then
-		qe_use_terminal_menu || echo "------------------------------ relax 参数 -----------------------------"
-		qe_menu_row " 1) 设置体系类型，当前：$systype"
-		qe_menu_row " 3) 选择理论方法/泛函，当前：$func"
-		qe_menu_row " 8) 设置 K 点网格，当前：$kpmesh"
-		qe_menu_row " 10) 选择赝势库，当前：$pseudolib"
-		qe_menu_row " 11) 设置 ecutwfc/ecutrho，当前：$(qe_pwin_cutoff_label)"
-		qe_menu_row " 12) 高级设置"
-	else
-		qe_use_terminal_menu || echo "------------------------------ scf 参数 -------------------------------"
-		qe_menu_row " 1) 设置体系类型，当前：$systype"
-		qe_menu_row " 3) 选择理论方法/泛函，当前：$func"
-		qe_menu_row " 8) 设置 K 点网格，当前：$kpmesh"
-		qe_menu_row " 10) 选择赝势库，当前：$pseudolib"
-		qe_menu_row " 11) 设置 ecutwfc/ecutrho，当前：$(qe_pwin_cutoff_label)"
-		qe_menu_row " 12) 高级设置"
+	fi
+	occ_label="$(qe_pwin_occupation "$preview_filling" "$preview_initial")"
+	if qe_pwin_partial_override "$preview_filling" "$preview_initial"; then occ_label+="，标量未满带"; fi
+	if [[ "$rtask" = nscf && "$pwin_nosym" = Auto && "$nscf_kpmesh" != gamma ]]; then
+		occ_label+="，全网格 nosym + noinv"
+	fi
+	qe_menu_row " 1) 设置体系类型，当前：$systype（$occ_label）"
+	qe_menu_row " 3) 选择理论方法/泛函，当前：$xc（UPF：$QE_VALIDATED_SPECIES_XC）"
+	pwin_show_exx=0
+	if [[ "$func" = PBE0 || "$func" = HSE06 || ( "$func" = UPF && "$QE_VALIDATED_SPECIES_XC" =~ ^(PBE0|HSE)$ ) ]]; then
+		pwin_show_exx=1
+		qe_menu_row " 4) EXX 交换网格，当前：$pwin_exx_grid（auto 跟随积分 k 网格）"
+	fi
+	case "$rtask" in
+		bands) ;;
+		nscf) qe_menu_row " 8) 设置 NSCF K 点网格，当前：$nscf_kpmesh（默认 SCF 网格 $kpmesh 的 2 倍）" ;;
+		*) qe_menu_row " 8) 设置 K 点网格，当前：$kpmesh" ;;
+	esac
+	if [[ "$rtask" = bands || "$rtask" = nscf ]]; then
+		qe_menu_row " 9) 设置能带数 nbnd，当前：$(pwin_nbnd_label "$preview_nelec")"
+	fi
+	qe_menu_row " 10) 选择赝势库，当前：$pseudolib"
+	qe_menu_row " 11) 截断能，$(qe_pwin_cutoff_label)"
+	qe_menu_row " 12) 高级设置"
+	if [[ "$rtask" = bands && "${PWIN_LOCK_BANDS_KPATH:-}" != 1 ]]; then
+		sampling="每段固定 ${band_kpath_points} 点"
+		if [ "$band_kpath_mode" = spacing ]; then sampling="按间距 ${band_kpath_spacing} 1/Angstrom"; fi
+		qe_menu_row " 13) 设置 bands 高对称路径采样，当前：$sampling"
 	fi
 	qe_menu_row " 14) 返回"
 }
 
 function qe_pwin_set_choices (){
-	if [ "$rtask" == "bands" ]; then
-		if [ "$PWIN_LOCK_BANDS_KPATH" == "1" ]; then
-			pwin_choice=("0" "1" "3" "9" "10" "11" "12" "14")
-		else
-			pwin_choice=("0" "1" "3" "9" "10" "11" "12" "13" "14")
-		fi
-	elif [ "$rtask" == "nscf" ]; then
-		pwin_choice=("0" "1" "3" "8" "9" "10" "11" "12" "14")
-	elif [ "$rtask" == "structural optimization(relax)" ] || [ "$rtask" == "cell optimization(vc-relax)" ] || [ "$rtask" == "cell optimization for 2D materials" ]; then
-		pwin_choice=("0" "1" "3" "8" "10" "11" "12" "14")
-	else
-		pwin_choice=("0" "1" "3" "8" "10" "11" "12" "14")
-	fi
+	pwin_choice=(0 1 3)
+	if [ "$pwin_show_exx" = 1 ]; then pwin_choice+=(4); fi
+	if [ "$rtask" != bands ]; then pwin_choice+=(8); fi
+	if [[ "$rtask" = bands || "$rtask" = nscf ]]; then pwin_choice+=(9); fi
+	pwin_choice+=(10 11 12)
+	if [[ "$rtask" = bands && "${PWIN_LOCK_BANDS_KPATH:-}" != 1 ]]; then pwin_choice+=(13); fi
+	pwin_choice+=(14)
 }
 
 function qe_task_profile (){
@@ -822,7 +857,7 @@ function qe_write_pw_control (){
 	echo "   calculation     = '$QE_TASK_CALCULATION'" >> "$outfile"
 	echo "   restart_mode    = 'from_scratch'" >> "$outfile"
 	echo "   outdir          = './tmp'" >> "$outfile"
-	echo "   pseudo_dir      = '$(pseudo_dir_by_lib "$pseudolib")'" >> "$outfile"
+	echo "   pseudo_dir      = '${QE_VALIDATED_SPECIES_DIR:-$(pseudo_dir_by_lib "$pseudolib")}'" >> "$outfile"
 	echo "   prefix          = '"$prefix"'" >> "$outfile"
 	if [ "$QE_TASK_PRINT_FORCE_STRESS" == "1" ]; then
 		echo '   tstress         = .true.' >> "$outfile"
@@ -842,28 +877,12 @@ function qe_write_pw_control (){
 }
 
 function qe_write_pw_system (){
-	local outfile="$1" pwin_nelec pwin_recommended_nbnd
-    local lsda='' magnetic_value i
-    local -a magnetic_values=()
-    case "$func" in
-        PBE|PBE0|HSE06|pz) ;;
-        *) echo " 错误：不支持的泛函：$func。请选择 PBE、PBE0、HSE06 或 pz。" >&2; return 1 ;;
-    esac
-    for ((i=1; i<=ntyp; i++)); do
-        magnetic_value="${magarr[$i]:-0}"
-        if ! LC_ALL=C awk -v value="$magnetic_value" 'BEGIN {
-            if (value !~ /^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([dDeE][+-]?[0-9]+)?$/) exit 1;
-            gsub(/[dD]/, "e", value);
-            if (tolower(sprintf("%g", value+0)) ~ /inf|nan/) exit 1;
-        }'; then
-            echo " 错误：第 $i 类原子的初始磁矩必须是有限数值。" >&2
-            return 1
-        fi
-        magnetic_values[$i]="$magnetic_value"
-        if LC_ALL=C awk -v value="$magnetic_value" 'BEGIN {gsub(/[dD]/, "e", value); exit ((value+0) == 0)}'; then
-            lsda=on
-        fi
-    done
+	local outfile="$1" pwin_nelec="${2:-}" pwin_recommended_nbnd
+	case "$func" in
+		UPF|PBE|PBE0|HSE06|pz) ;;
+		*) echo " 错误：不支持的泛函：$func。请选择 UPF、PBE、PBE0、HSE06 或 pz。" >&2; return 1 ;;
+	esac
+	[ -n "$pwin_nelec" ] || pwin_nelec="$(qe_estimate_nelec_from_current_pwin_context)" || return 1
 	echo ' &SYSTEM' >> "$outfile"
 	echo "   ibrav           = 0" >> "$outfile"
 	echo "   nat             = $natm" >> "$outfile"
@@ -872,72 +891,34 @@ function qe_write_pw_system (){
 	echo "   ecutrho         = $pwin_ecutrho" >> "$outfile"
 	pwin_write_symmetry_settings "$outfile"
 
-	if [ "$QE_TASK_SYSTEM_KIND" == "bands" ]; then
-		if [ "$nbnd" != "Default" ]; then
-			echo "   nbnd            = $nbnd" >> "$outfile"
-		else
-			pwin_nelec=`qe_estimate_nelec_from_current_pwin_context`
-			if echo "$pwin_nelec" | awk 'NF==1 && $1 ~ /^[-+]?[0-9]*\.?[0-9]+$/ && $1 > 0 {exit 0} {exit 1}'; then
-				if [ -n "$PWIN_DEFAULT_BANDS_NBND_FACTOR" ]; then
-					pwin_recommended_nbnd=`qe_recommend_band_nbnd_from_nelec_with_factor "$pwin_nelec" "$PWIN_DEFAULT_BANDS_NBND_FACTOR"`
-				elif [ -n "$PWIN_DEFAULT_BANDS_NBND_MIN" ]; then
-					pwin_recommended_nbnd=`qe_recommend_band_nbnd_from_nelec_with_min "$pwin_nelec" "$PWIN_DEFAULT_BANDS_NBND_MIN"`
-				else
-					pwin_recommended_nbnd=`qe_recommend_band_nbnd_from_nelec "$pwin_nelec"`
-				fi
-				echo "   nbnd            = $pwin_recommended_nbnd" >> "$outfile"
-				echo " 已根据估算价电子数 $pwin_nelec 为 bands 计算设置推荐 nbnd = $pwin_recommended_nbnd。"
-			else
-				echo ' 警告：未能从赝势估算电子数，bands 输入文件将保留 pw.x 默认 nbnd。'
-			fi
-		fi
-	else
-		if [ "$nbnd" != "Default" ]; then
-			echo "   nbnd            = $nbnd" >> "$outfile"
-		fi
+	if [ "$nbnd" != Default ]; then
+		pwin_recommended_nbnd="$(qe_positive_nbnd "$nbnd")" || return 1
+		echo "   nbnd            = $pwin_recommended_nbnd" >> "$outfile"
+	elif [ "$QE_TASK_SYSTEM_KIND" = bands ]; then
+		pwin_recommended_nbnd="$(qe_pwin_recommended_bands "$pwin_nelec")" || return 1
+		echo "   nbnd            = $pwin_recommended_nbnd" >> "$outfile"
+		echo " 已根据估算价电子数 $pwin_nelec 为 bands 计算设置推荐 nbnd = $pwin_recommended_nbnd。"
 	fi
-	if [ "$QE_TASK_SYSTEM_KIND" == "bands" ]; then
-		pwin_nelec=`qe_estimate_nelec_from_current_pwin_context 2>/dev/null`
-		if [ "$systype" == "Insulator" ] || [ "$systype" == "Semi-conductor" ] || [ "$systype" == "Doped-gapped" ] || [ "$systype" == "Molecule" ]; then
-			if ! qe_nelec_is_odd_integer "$pwin_nelec"; then
-				echo " 提示：当前体系使用 occupations='fixed'；bands/nscf 不设置 nbnd 时可能只包含价带。"
-			fi
-		fi
-	fi
+	pwin_write_occupation_settings "$outfile" "$pwin_nelec" || return $?
 
-	pwin_write_occupation_settings "$outfile"
-
-    if [ "$lsda" = on ]; then
-        echo "   nspin           = 2" >> "$outfile"
-        for ((i=1; i<=ntyp; i++)); do
-            printf '   starting_magnetization(%s) = %s\n' "$i" "${magnetic_values[$i]}" >> "$outfile"
-        done
-    fi
-
-	if [ "$func" == "pz" ]; then
-		echo "   input_dft       = 'pz'" >> "$outfile"
-	elif [ "$func" == "HSE06" ]; then
-		echo "   input_dft       = 'hse'" >> "$outfile"
+	if [ "$func" = pz ] || [ "$func" = PBE ]; then
+		echo "   input_dft       = '$func'" >> "$outfile"
+	elif [ "$func" = HSE06 ] || [ "$func" = PBE0 ]; then
+		local hybrid=pbe0
+		if [ "$func" = HSE06 ]; then hybrid=hse; fi
+		echo "   input_dft       = '$hybrid'" >> "$outfile"
 		echo "   exxdiv_treatment = 'gygi-baldereschi'" >> "$outfile"
 		echo "   x_gamma_extrapolation = .true." >> "$outfile"
-		echo "   nqx1            = 1" >> "$outfile"
-		echo "   nqx2            = 1" >> "$outfile"
-		echo "   nqx3            = 1" >> "$outfile"
-	elif [ "$func" == "PBE0" ]; then
-		echo "   input_dft       = 'pbe0'" >> "$outfile"
-		echo "   exxdiv_treatment = 'gygi-baldereschi'" >> "$outfile"
-		echo "   x_gamma_extrapolation = .true." >> "$outfile"
-		echo "   nqx1            = 1" >> "$outfile"
-		echo "   nqx2            = 1" >> "$outfile"
-		echo "   nqx3            = 1" >> "$outfile"
+	fi
+	if [[ "${pwin_show_exx:-0}" = 1 && "${pwin_exx_grid:-auto}" != auto ]]; then
+		local grid q1 q2 q3
+		grid="$(qbox_python -m qbox.io.pw_edits --grid "${pwin_exx_grid//\*/,}")" || return 1
+		[ "$grid" != gamma ] || grid='1*1*1'
+		IFS='*' read -r q1 q2 q3 <<< "$grid"
+		printf '   nqx1            = %s\n   nqx2            = %s\n   nqx3            = %s\n' "$q1" "$q2" "$q3" >> "$outfile"
 	fi
 
-	if [ "$dipcorr" == "saw-like potential" ]; then
-		echo "   edir            = 3" >> "$outfile"
-		echo "   emaxpos         = 0.55" >> "$outfile"
-		echo "   eopreg          = 0.06" >> "$outfile"
-		echo "   eamp            = 0.0005" >> "$outfile"
-	elif [ "$dipcorr" == "ESM-bc1 (recommend)" ]; then
+	if [ "$dipcorr" == "ESM-bc1 (recommend)" ]; then
 		echo "   assume_isolated = 'esm'" >> "$outfile"
 		echo "   esm_bc          = 'bc1'" >> "$outfile"
 	fi
@@ -954,38 +935,32 @@ function qe_write_pw_system (){
 }
 
 function qe_write_pw_electrons (){
-	local outfile="$1"
-	if [ "$QE_TASK_ELECTRONS_KIND" == "scf" ]; then
-		echo ' &ELECTRONS' >> "$outfile"
-		echo "   electron_maxstep = 128" >> "$outfile"
-		case "$pwin_scf_conv_thr" in
-			1.D-6|1.d-6|1.0D-6|1.0d-6)
-				echo "   ! 默认 1.D-6 为较粗糙精度；如需更高精度，请改为 1.D-8。" >> "$outfile"
-				;;
-		esac
-		echo "   conv_thr        = $pwin_scf_conv_thr" >> "$outfile"
-		echo "   mixing_mode     = 'plain'" >> "$outfile"
-		echo "   mixing_beta     = 0.7" >> "$outfile"
-		echo "   mixing_ndim     = 8" >> "$outfile"
-		pwin_write_diagonalization_settings "$outfile"
-		echo ' /' >> "$outfile"
-	elif [ "$QE_TASK_ELECTRONS_KIND" == "relax" ] || [ "$QE_TASK_ELECTRONS_KIND" == "vc-relax" ]; then
-		echo ' &ELECTRONS' >> "$outfile"
-		echo "   electron_maxstep = 128" >> "$outfile"
-		echo "   conv_thr        = 1.D-6" >> "$outfile"
-		echo "   mixing_mode     = 'plain'" >> "$outfile"
-		echo "   mixing_beta     = 0.7" >> "$outfile"
-		echo "   mixing_ndim     = 8" >> "$outfile"
-		pwin_write_diagonalization_settings "$outfile"
-		echo ' /' >> "$outfile"
-	elif [ "$QE_TASK_ELECTRONS_KIND" == "bands" ]; then
-		echo ' &ELECTRONS' >> "$outfile"
-		pwin_write_diagonalization_settings "$outfile"
-		pwin_write_diagonalization_accuracy_settings "$outfile"
-		echo ' /' >> "$outfile"
-	else
-		return 1
-	fi
+	local outfile="$1" threshold=1.D-6
+	echo ' &ELECTRONS' >> "$outfile"
+	case "$QE_TASK_ELECTRONS_KIND" in
+		scf|relax|vc-relax)
+			echo "   electron_maxstep = 128" >> "$outfile"
+			if [ "$QE_TASK_ELECTRONS_KIND" = scf ]; then
+				threshold="$pwin_scf_conv_thr"
+				case "$threshold" in
+					1.D-6|1.d-6|1.0D-6|1.0d-6)
+						echo "   ! 默认 1.D-6 为较粗糙精度；如需更高精度，请改为 1.D-8。" >> "$outfile"
+						;;
+				esac
+			fi
+			echo "   conv_thr        = $threshold" >> "$outfile"
+			echo "   mixing_mode     = 'plain'" >> "$outfile"
+			echo "   mixing_beta     = 0.7" >> "$outfile"
+			echo "   mixing_ndim     = 8" >> "$outfile"
+			pwin_write_diagonalization_settings "$outfile"
+			;;
+		bands|nscf)
+			pwin_write_diagonalization_settings "$outfile"
+			pwin_write_diagonalization_accuracy_settings "$outfile"
+			;;
+		*) return 1 ;;
+	esac
+	echo ' /' >> "$outfile"
 }
 
 function qe_write_pw_ions_cell (){
@@ -1008,34 +983,13 @@ function qe_write_pw_ions_cell (){
 }
 
 function qe_write_pw_structure (){
-	local outfile="$1" ppfile structure_file line line_no symbol x y z bottom coord value
-	structure_file="${QE_STRUCT_TMP:-${prefix}_QE.tmp}"
-	if ! declare -p QE_STRUCT_CELL_LINES &>/dev/null || [ "${#QE_STRUCT_CELL_LINES[@]}" -ne 3 ] ||
-	   ! declare -p QE_STRUCT_ATOM_LINES &>/dev/null || [ "${#QE_STRUCT_ATOM_LINES[@]}" -ne "$natm" ]; then
-		QE_STRUCT_CELL_LINES=()
-		QE_STRUCT_ATOM_LINES=()
-		line_no=0
-		while IFS= read -r line; do
-			line_no=$((line_no + 1))
-			if [ "$line_no" -ge "$begcellpos" ] && [ "$line_no" -le "$endcellpos" ]; then
-				read -r x y z _ <<< "$line"
-				QE_STRUCT_CELL_LINES[$((line_no - begcellpos + 1))]="$x $y $z"
-			elif [ "$line_no" -ge "$begatmpos" ] && [ "$line_no" -le "$endatmpos" ]; then
-				read -r symbol x y z _ <<< "$line"
-				QE_STRUCT_ATOM_LINES[$((line_no - begatmpos + 1))]="$symbol"$'\t'"$x"$'\t'"$y"$'\t'"$z"$'\t'
-			fi
-		done < "$structure_file"
-	fi
+	local outfile="$1" i symbol x y z bottom
+	qe_ensure_structure_rows || return 1
 	echo " CELL_PARAMETERS angstrom" >> "$outfile"
 	for ((i=1; i<=3; i++)); do
 		read -r x y z <<< "${QE_STRUCT_CELL_LINES[$i]}"
-		for coord in x y z; do
-			value="${!coord}"
-			case "$value" in *[dD]*) value="${value%%[dD]*}" ;; esac
-			[[ "$value" =~ ^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$ ]] || value=0
-			printf -v "$coord" '%s' "$value"
-		done
-		printf '     %.9f    %.9f    %.9f\n' "$x" "$y" "$z" >> "$outfile"
+		qe_format_structure_vector 9 || return 1
+		printf '     %s    %s    %s\n' "$x" "$y" "$z" >> "$outfile"
 	done
 
 	echo " " >> "$outfile"
@@ -1047,18 +1001,13 @@ function qe_write_pw_structure (){
 	echo " ATOMIC_POSITIONS angstrom" >> "$outfile"
 	for ((i=1; i<=natm; i++)); do
 		IFS=$'\t' read -r symbol x y z bottom <<< "${QE_STRUCT_ATOM_LINES[$i]}"
-		for coord in x y z; do
-			value="${!coord}"
-			case "$value" in *[dD]*) value="${value%%[dD]*}" ;; esac
-			[[ "$value" =~ ^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$ ]] || value=0
-			printf -v "$coord" '%s' "$value"
-		done
-		printf '   %2s      %.9f    %.9f    %.9f\n' "$symbol" "$x" "$y" "$z" >> "$outfile"
+		qe_format_structure_vector 9 || return 1
+		printf '   %2s      %s    %s    %s\n' "$symbol" "$x" "$y" "$z" >> "$outfile"
 	done
 }
 
 function qe_write_pw_kpoints (){
-	local outfile="$1" kptmp kpath_tmp kpath_err kpath_status
+	local outfile="$1" mesh="$kpmesh" kpath_tmp kpath_err kpath_status
 	if [ "$QE_TASK_KPOINTS_KIND" == "bands" ]; then
 		echo " " >> "$outfile"
 		kpath_tmp="$(mktemp "$PWD/.qbox-kpath.stdout.XXXXXX")" || return 1
@@ -1097,94 +1046,76 @@ function qe_write_pw_kpoints (){
 		rm -f "$outfile"
 		return 1
 	fi
-	if [ "$kpmesh" != "gamma" ]; then
+	if [ "$QE_TASK_CALCULATION" = nscf ]; then
+		mesh="$nscf_kpmesh"
+		printf ' \n\n' >> "$outfile"
+	elif [ "$mesh" != gamma ]; then
 		echo " " >> "$outfile"
-		echo " K_POINTS automatic" >> "$outfile"
-		kptmp=$(echo $kpmesh |sed 's/[*]/ /g')
-		echo " $kptmp 0 0 0" >> "$outfile"
-	else
-		echo " K_POINTS gamma" >> "$outfile"
 	fi
+	qbox_python -m qbox.io.pw_edits --card "$mesh" >> "$outfile"
 }
 
 function qe_write_pw_hubbard (){
 	local outfile="$1"
+	[ "$dftu" = 'DFT+U' ] || [ "$dftu" = 'DFT+U+V' ] || return 0
+	printf '%s\n' ' ! qbox HUBBARD template. Replace all <...> fields before running.' \
+		' ! Use ATOMIC_SPECIES labels, n/l shells, 1-based site indices and energies in eV.' \
+		' HUBBARD {ortho-atomic}' >> "$outfile" || return 1
 	if [ "$dftu" == "DFT+U" ]; then
-		echo ' HUBBARD {ortho-atomic}' >> "$outfile"
-		echo " element element-3d u_value" >> "$outfile"
-	elif [ "$dftu" == "DFT+U+V" ]; then
-		echo ' HUBBARD {ortho-atomic}' >> "$outfile"
-		echo " V element1-3d element1-3d 1 1 v_value #This is actualy U value, a equivalent syntax" >> "$outfile"
-		echo " V element1-3d element2-2p 1 2 v_value" >> "$outfile"
+		echo ' U <species>-<nl> <u_value>' >> "$outfile"
+	else
+		printf '%s\n' ' V <species1>-<nl1> <species1>-<nl1> <site1> <site1> <u_value>' \
+			' V <species1>-<nl1> <species2>-<nl2> <site1> <site2> <v_value>' >> "$outfile"
 	fi
 }
 
-function qe_generate_pw_input_unsafe (){
-	local generation_task="$rtask"
-	qe_task_profile "$generation_task" || return 1
-	if [ "$generation_task" == "nscf" ]; then
-		local original_rtask nscf_status scf_backup scf_had_existing
-		scf_backup=""
-		scf_had_existing=0
-		if [ -f "$prefix.scf.in" ]; then
-			scf_backup="$(mktemp "$PWD/.qbox-scf-backup.XXXXXX")" || return 1
-			qe_cleanup_register "$scf_backup" || { rm -f -- "$scf_backup"; return 1; }
-			cp "$prefix.scf.in" "$scf_backup"
-			scf_had_existing=1
-		fi
-		original_rtask="$rtask"
-		rtask="energy"
-		qe_generate_pw_input
-		nscf_status=$?
-		rtask="$original_rtask"
-		if [ "$nscf_status" != "0" ] || [ ! -f "$prefix.scf.in" ]; then
-			[ "$scf_had_existing" == "1" ] && cp "$scf_backup" "$prefix.scf.in"
-			[ -n "$scf_backup" ] && rm -f "$scf_backup"
-			[ -n "$scf_backup" ] && qe_cleanup_unregister "$scf_backup"
-			return 1
-		fi
-		cp "$prefix.scf.in" "$prefix.nscf.in"
-		qe_atomic_rewrite "$prefix.nscf.in" qe_render_nscf_nbnd_update || return 1
-		qe_apply_odd_electron_smearing_to_input "$prefix.nscf.in" "${PWIN_DEFAULT_ODD_ELECTRON_DEGAUSS:-0.01}" "普通 NSCF" || return 1
-		pwin_replace_kpoints_in_file "$prefix.nscf.in" "$nscf_kpmesh"
-		pwin_remove_charge_mixing_settings_from_file "$prefix.nscf.in"
-		pwin_set_diagonalization_settings_in_file "$prefix.nscf.in"
-		pwin_set_diagonalization_accuracy_in_file "$prefix.nscf.in"
-		if [ "$nbnd" == "Default" ]; then
-			local nscf_nelec nscf_recommended_nbnd
-			nscf_nelec=`qe_estimate_nelec_from_pwin_file "$prefix.nscf.in"`
-			if echo "$nscf_nelec" | awk 'NF==1 && $1 ~ /^[-+]?[0-9]*\.?[0-9]+$/ && $1 > 0 {exit 0} {exit 1}'; then
-				nscf_recommended_nbnd=`qe_recommend_band_nbnd_from_nelec "$nscf_nelec"`
-				qe_set_pw_nbnd_in_file "$prefix.nscf.in" "$nscf_recommended_nbnd"
-				echo " 已根据估算价电子数 ${nscf_nelec} 为 nscf 计算设置推荐 nbnd = ${nscf_recommended_nbnd}。"
-			fi
-		fi
-		if [ "$scf_had_existing" == "1" ]; then
-			cp "$scf_backup" "$prefix.scf.in"
-		else
-			rm -f "$prefix.scf.in"
-		fi
-		[ -n "$scf_backup" ] && rm -f "$scf_backup"
-		[ -n "$scf_backup" ] && qe_cleanup_unregister "$scf_backup"
-		return 0
-	fi
+function qe_render_dipole_input (){
+	qbox_python -m qbox.io.pw_edits "$1"
+}
 
+function qe_generate_pw_input_unsafe (){
+	local pwin_nelec pwin_ecutwfc pwin_ecutrho
+	if [ "$systype" = "Molecule" ] && [ "$dipcorr" != "None" ]; then
+		echo ' 错误：分子孤立边界与表面偶极校正不兼容，请取消表面校正。' >&2
+		return 1
+	fi
+	# Render directly in the requested profile. NSCF is not an SCF run and
+	# must not ask for a fixed LSDA constraint just to build an intermediate.
 	: > "$QE_TASK_OUTPUT" || return 1
 	qe_pwin_refresh_cutoff_values || return 1
+	if [ "$pwin_cutoff_level" != ok ]; then printf '%s\n' "$pwin_cutoff_summary" >&2; fi
+	if [ "$pwin_cutoff_level" = error ]; then
+		if [ "${NONINTERACTIVE_PWIN:-}" = 1 ]; then return 1; fi
+		return 125
+	fi
 	pwin_ecutwfc="$pwin_current_ecutwfc"
 	pwin_ecutrho="$pwin_current_ecutrho"
+	pwin_nelec="$(qe_estimate_nelec_from_current_pwin_context)" || return 1
 	qe_write_pw_control "$QE_TASK_OUTPUT" || return 1
-	qe_write_pw_system "$QE_TASK_OUTPUT" || return 1
+	qe_write_pw_system "$QE_TASK_OUTPUT" "$pwin_nelec" || return $?
 	qe_write_pw_electrons "$QE_TASK_OUTPUT" || return 1
 	qe_write_pw_ions_cell "$QE_TASK_OUTPUT" || return 1
 	qe_write_pw_structure "$QE_TASK_OUTPUT" || return 1
 	qe_write_pw_kpoints "$QE_TASK_OUTPUT" || return 1
 	qe_write_pw_hubbard "$QE_TASK_OUTPUT" || return 1
+	if [ "$dipcorr" = "saw-like potential" ]; then
+		qe_atomic_rewrite "$QE_TASK_OUTPUT" qe_render_dipole_input || return 1
+	fi
+	if [ "$QE_TASK_CALCULATION" = nscf ]; then
+		qe_atomic_rewrite "$QE_TASK_OUTPUT" qe_render_nscf_nbnd_update || return 1
+		local nscf_recommended_nbnd
+		if [ "$nbnd" = Default ]; then
+			nscf_recommended_nbnd="$(qbox_python -m qbox.io.nscf recommend "$QE_TASK_OUTPUT" "$pwin_nelec")" || return 1
+			qe_set_pw_nbnd_in_file "$QE_TASK_OUTPUT" "$nscf_recommended_nbnd" || return 1
+			echo " 已根据估算价电子数 ${pwin_nelec} 为 nscf 计算设置推荐 nbnd = ${nscf_recommended_nbnd}。"
+		fi
+	fi
+	qe_check_generated_pw "$QE_TASK_OUTPUT" "$func" --expected-electrons "$pwin_nelec" --run-root "$pwin_run_root"
 }
 
 
 function qe_generate_pw_input (){
-	local output
+	local output QE_VALIDATED_SPECIES_DIR="" pwin_run_root="$PWD"
 	qe_validate_calc_prefix "$prefix" || return 1
 	qe_task_profile "$rtask" || return 1
 	qe_validate_selected_species "$pseudolib" || return 1

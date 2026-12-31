@@ -6,25 +6,19 @@ Never recover numbers by searching for numeric substrings in a damaged row.
 """
 from __future__ import annotations
 
-import math
 import re
 
 import numpy as np
 
+from .qe_values import number
 
-_NUMBER = re.compile(r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[EeDd][+-]?\d+)?')
+
+GP_BRANCHES = 999
+_COUNTS = re.compile(r'\b(nbnd|nks)\s*=\s*([0-9]+|\*{4})', re.I)
 
 
 def _values(fields):
-    values = []
-    for field in fields:
-        token = field.strip()
-        if not _NUMBER.fullmatch(token):
-            raise ValueError(f'MATDYN 数据含非法数值字段：{field!r}')
-        value = float(token.replace('D', 'e').replace('d', 'e'))
-        if not math.isfinite(value):
-            raise ValueError('MATDYN 数据含非有限数值。')
-        values.append(value)
+    values = [number(field, 'MATDYN 数据') for field in fields]
     if not values:
         raise ValueError('MATDYN 数据行为空。')
     return values
@@ -45,7 +39,7 @@ def _row(line, kind):
         if kind == 'gp':
             if len(line) <= 13 or line[10:13] != '   ':
                 raise ValueError('MATDYN freq.gp 定宽行需要 F10.6,3X,999F10.4 格式。') from None
-            return _values([line[:10]]) + _fixed_fields(line[13:], maximum=999)
+            return _values([line[:10]]) + _fixed_fields(line[13:], maximum=GP_BRANCHES)
         if kind == 'point':
             if len(line) != 50 or line[:10] != ' ' * 10:
                 raise ValueError('MATDYN q 坐标行需要三个坐标及可选权重。') from None
@@ -53,21 +47,50 @@ def _row(line, kind):
         return _fixed_fields(line, maximum=6)
 
 
-def read_frequencies(text):
-    """Return q coordinates (nks, 3) and modes (nks, nbnd)."""
-    text = text.lstrip('\ufeff')
+def _frequency_header(text):
     header = re.match(r'\s*&plot\b(.*?)/', text, re.S | re.I)
     if header is None:
         raise ValueError('频率文件缺少 &plot nbnd=..., nks=... / 头部。')
-    fields = re.findall(r'\b(nbnd|nks)\s*=\s*([0-9]+)', header[1], re.I)
-    remainder = re.sub(r'\b(?:nbnd|nks)\s*=\s*[0-9]+', '', header[1], flags=re.I)
-    counts = {key.lower(): int(value) for key, value in fields}
-    if len(fields) != 2 or set(counts) != {'nbnd', 'nks'} or remainder.strip(' ,\r\n\t'):
+    fields = _COUNTS.findall(header[1])
+    counts = {key.lower(): value for key, value in fields}
+    if len(fields) != 2 or set(counts) != {'nbnd', 'nks'} or _COUNTS.sub('', header[1]).strip(' ,\r\n\t'):
         raise ValueError('频率文件头部必须恰好声明 nbnd 和 nks。')
-    branches, count = counts['nbnd'], counts['nks']
+    return header.end(), counts
+
+
+def uses_wrapped_gp(freq_file, gp_file):
+    """Check both files before substituting a native table for wrapped GP."""
+    try:
+        with freq_file.open(encoding='utf-8-sig') as stream:
+            _, counts = _frequency_header(stream.readline())
+    except (OSError, ValueError):
+        return False
+    if counts['nbnd'] != '****' and int(counts['nbnd']) <= GP_BRANCHES:
+        return False
+    with gp_file.open(encoding='utf-8-sig') as stream:
+        first = stream.readline().rstrip()
+    return len(_row(first, 'gp')) == GP_BRANCHES + 1
+
+
+def read_frequencies(text, *, metadata=None):
+    """Return q coordinates (nks, 3) and modes (nks, nbnd)."""
+    text = text.lstrip('\ufeff')
+    offset, counts = _frequency_header(text)
+    # I4 overflow affects the counts only. Do not infer 3N from wrapped
+    # records or guess nq from an output that may be truncated.
+    if '****' in counts.values():
+        path = metadata if isinstance(metadata, dict) else {}
+        nat, points = path.get('nat'), path.get('qpoints_matdyn', path.get('qpoints'))
+        for key, expected in (('nbnd', 3 * nat if type(nat) is int else 0),
+                              ('nks', len(points) if isinstance(points, list) else 0)):
+            if counts[key] == '****':
+                if expected <= 9999:
+                    raise ValueError(f'MATDYN 的 {key}=**** 超过 I4 上限 9999，需要配套 .path.json 恢复计数。')
+                counts[key] = expected
+    branches, count = int(counts['nbnd']), int(counts['nks'])
     if branches < 1 or count < 1:
         raise ValueError('频率文件 nbnd 和 nks 必须为正整数。')
-    lines = [line for line in text[header.end():].splitlines() if line.strip()]
+    lines = [line for line in text[offset:].splitlines() if line.strip()]
     cursor, points, modes = 0, [], []
     for index in range(count):
         if cursor >= len(lines):
@@ -93,8 +116,11 @@ def read_gnuplot(text, *, expected_points=None, expected_branches=None):
     """Return distances, modes and explicit blank-line breaks, without plotting."""
     rows, breaks, pending_break = [], set(), False
     width = expected_branches + 1 if expected_branches is not None else None
+    partial = []
     for number, line in enumerate(text.lstrip('\ufeff').splitlines(), 1):
         if not line.strip():
+            if partial:
+                raise ValueError('MATDYN freq.gp 的同一 q 点续行中不能插入分段。')
             pending_break = bool(rows)
             continue
         body = re.split(r'[#!]', line, maxsplit=1)[0]
@@ -103,6 +129,14 @@ def read_gnuplot(text, *, expected_points=None, expected_branches=None):
         # Do not strip the leading spaces: they are part of the fixed layout.
         # Trailing whitespace outside the record is harmless for both formats.
         values = _row(body.rstrip(), 'gp')
+        # Format reversion repeats F10.6,3X,999F10.4. Only the very first
+        # value is a distance. Join full records only with an external 3N.
+        if expected_branches is not None and len(values) == GP_BRANCHES + 1 and len(partial) + len(values) < width:
+            partial.extend(values)
+            continue
+        if partial:
+            values = partial + values
+            partial = []
         if len(values) < 4 or (len(values) - 1) % 3:
             raise ValueError(f'MATDYN freq.gp 第 {number} 行需要距离列和 3N 个频率列。')
         if width is not None and len(values) != width:
@@ -112,7 +146,7 @@ def read_gnuplot(text, *, expected_points=None, expected_branches=None):
         pending_break = False
         width = len(values)
         rows.append(values)
-    if not rows or (expected_points is not None and len(rows) != expected_points):
+    if partial or not rows or (expected_points is not None and len(rows) != expected_points):
         raise ValueError('MATDYN freq.gp 点数不匹配或没有数值数据。')
     data = np.asarray(rows, dtype=float)
     return data[:, 0], data[:, 1:], breaks

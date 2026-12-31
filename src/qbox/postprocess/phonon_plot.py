@@ -8,12 +8,9 @@ import sys
 
 import numpy as np
 
-from qbox.io.matdyn import read_frequencies
+from qbox.io.matdyn import read_frequencies as read_frequencies  # legacy public import
+from qbox.postprocess.phonon_plot_data import _label
 from qbox.terminal_menu import choose, enabled, numbered, read_text
-
-
-def _label(value):
-    return 'Γ' if str(value).upper() in ('GAMMA', 'Γ', '\\GAMMA') else str(value)
 
 
 def prepare_segments(points, modes, metadata):

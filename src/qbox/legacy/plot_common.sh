@@ -15,15 +15,19 @@ function plot_qe_band (){
 	local bands_file output_prefix zero_reference zero_arg band_input_file bands_output_file
 	local plot_scope calc_prefix band_input_path
 	local band_input_arg=()
-	local bands_output_arg=()
+	local bands_output_arg=() channel_arg=()
 
 	plot_scope=`qe_prompt_plot_data_scope "能带图"` || return $?
 	if [ "$plot_scope" == "calcdir" ]; then
 		calc_prefix=`qe_prompt_calc_prefix` || return $?
 		bands_file="BAND/bands.dat.gnu"
-		if [ ! -f "$bands_file" ]; then
+		if [ ! -f "$bands_file" ] && [ ! -f BAND/bands.up.dat.gnu ] && [ ! -f BAND/bands.down.dat.gnu ]; then
 			echo
 			echo " 错误：未找到执行计算目录中的能带数据文件：$bands_file"
+			return 1
+		fi
+		if [ -f BAND/bands.in ] && ! qbox_python -m qbox.io.execution prefix BAND/bands.in "$calc_prefix"; then
+			echo ' 错误：BAND/bands.in 的 prefix 与所选计算不一致。' >&2
 			return 1
 		fi
 		band_input_path=""
@@ -35,14 +39,11 @@ function plot_qe_band (){
 		if [ -n "$band_input_path" ]; then
 			band_input_arg=(--band-input "$band_input_path")
 		fi
-		if [ -f "BAND/bands.out" ]; then
-			bands_output_arg=(--bands-output "bands.out")
-		fi
 		zero_reference=`qe_prompt_energy_reference "能带图"` || return $?
 		output_prefix="${calc_prefix}_band_structure_${zero_reference}"
 		(
 			cd BAND || exit 1
-			qe_embedded_plot_band -i bands.dat.gnu -o "$output_prefix" "${band_input_arg[@]}" "${bands_output_arg[@]}" --zero-reference "$zero_reference"
+			qe_embedded_plot_band --calc-prefix "$calc_prefix" -i bands.dat.gnu --all-channels -o "$output_prefix" "${band_input_arg[@]}" "${bands_output_arg[@]}" --zero-reference "$zero_reference"
 		)
 		return $?
 	fi
@@ -55,16 +56,17 @@ function plot_qe_band (){
 	fi
 	if [ -z "$bands_file" ] || { [ -z "${QBOX_TASK_ID:-}" ] && [ "$bands_file" == "20" ]; }; then
 		bands_file="bands.dat.gnu"
+		channel_arg=(--all-channels)
 	fi
 
-	if [ ! -f "$bands_file" ]; then
+	if [ ! -f "$bands_file" ] && { [ "${#channel_arg[@]}" -eq 0 ] || { [ ! -f bands.up.dat.gnu ] && [ ! -f bands.down.dat.gnu ]; }; }; then
 		echo
 		echo " 错误：未找到能带数据文件 '$bands_file'。请在含 bands.dat.gnu 的目录运行，或指定文件路径。"
 		return 1
 	fi
 
 	echo
-	qe_read_field band_input_file ' 请输入 pw.x bands 计算输入文件，用于读取高对称点标签。直接回车自动寻找包含 K_POINTS crystal_b 的 .in 文件。' || return $?
+	qe_read_field band_input_file ' 请输入 pw.x bands 计算输入文件，用于读取高对称点标签。回车使用来源记录或同目录唯一的 *.bands.in / *.band.in。' || return $?
 	if [ -n "$band_input_file" ]; then
 		if [ ! -f "$band_input_file" ]; then
 			echo
@@ -75,7 +77,7 @@ function plot_qe_band (){
 	fi
 
 	echo
-	qe_read_field bands_output_file ' 请输入 bands.x 输出文件，用于读取高对称点横坐标。直接回车自动寻找 bands.out/band.out。' || return $?
+	qe_read_field bands_output_file ' 请输入 bands.x 输出文件，用于读取高对称点横坐标。回车使用与数据同名的 .out 日志。' || return $?
 	if [ -n "$bands_output_file" ]; then
 		if [ ! -f "$bands_output_file" ]; then
 			echo
@@ -95,7 +97,7 @@ function plot_qe_band (){
 	zero_reference=`qe_prompt_energy_reference "能带图"` || return $?
 	zero_arg="--zero-reference ${zero_reference}"
 
-	qe_embedded_plot_band -i "$bands_file" -o "$output_prefix" "${band_input_arg[@]}" "${bands_output_arg[@]}" --zero-reference "$zero_reference"
+	qe_embedded_plot_band -i "$bands_file" -o "$output_prefix" "${channel_arg[@]}" "${band_input_arg[@]}" "${bands_output_arg[@]}" --zero-reference "$zero_reference"
 }
 
 function qe_prompt_plot_data_scope (){

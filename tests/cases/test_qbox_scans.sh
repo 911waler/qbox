@@ -70,6 +70,7 @@ test_convergence_extractor() {
     last="$sandbox/last.dat"
     cat >"$output" <<'EOF_QE_OUT'
 !    total energy              =   -10.0000 Ry
+! unrelated diagnostic
 !    total energy              =    -9.9000 Ry
 !    total energy              =    -9.8000d+00 rY
 EOF_QE_OUT
@@ -78,15 +79,15 @@ EOF_QE_OUT
     assert_eq 3 "$(wc -l <"$data")" 'convergence data did not contain exactly three records' || return 1
     awk '
         NR == 1 && $0 == "1\t0" { next }
-        NR == 2 && $0 == "2\t1.36057" { next }
-        NR == 3 && $0 == "3\t2.72114" { next }
+        NR == 2 && $0 == "2\t1.3605693123" { next }
+        NR == 3 && $0 == "3\t2.7211386246" { next }
         { invalid=1 }
         END { exit !(NR == 3 && !invalid) }
     ' "$data" >/dev/null || {
         fail 'convergence data rows did not match expected indices and values'
         return 1
     }
-    rg -F -x -- $'3\t2.72114' "$last" >/dev/null || {
+    rg -F -x -- $'3\t2.7211386246' "$last" >/dev/null || {
         fail 'last convergence data missed the final record and value'
         return 1
     }
@@ -96,7 +97,6 @@ EOF_QE_OUT
 test_convergence_extractor_rejects_invalid_records_atomically() {
     local sandbox output data last invalid_record
     local -a invalid_records=(
-        '!    k-point                  1    2    3'
         '!    total energy              -9.8000 Ry'
         '!    total energy              =    not-a-number Ry'
         '!    total energy              =    -9.8000 eV'

@@ -4,7 +4,7 @@
 function qe_extract_band_edge_dat (){
 	local band_dir="$1"
 	local nelec_file="$2"
-	local nelec nelec_integer vbm_index cbm_index available_bands band_input
+	local vbm_index cbm_index available_bands band_input
 
 	if [ ! -f "${band_dir}/bands.dat.gnu" ]; then
 		echo " 错误：未找到 ${band_dir}/bands.dat.gnu，无法提取 VBM/CBM 数据。"
@@ -16,54 +16,31 @@ function qe_extract_band_edge_dat (){
 		return 1
 	fi
 
-	nelec=`awk '
-		/number of electrons[[:space:]]*=/ {
-			for(i=1;i<=NF;i++){
-				if($i=="=" && (i+1)<=NF){print $(i+1); exit}
-			}
+	local extract_flags=()
+	if [ "${4:-}" = "--require-pair" ]; then
+		extract_flags=(--require-pair)
+	fi
+	band_input="${3:-}"
+	if [ -z "$band_input" ]; then
+		band_input=$(qe_find_band_input_for_dir "$band_dir") || {
+			qe_read_field band_input '请指定本轮 pw.x bands 输入文件的路径。' || return $?
+			[ -f "$band_input" ] || return 1
 		}
-	' "$nelec_file"`
-	if ! echo "$nelec" | awk 'NF==1 && $1 ~ /^[0-9]+([.][0-9]+)?$/ && $1 > 0 {exit 0} {exit 1}'; then
-		echo " 错误：未能从 ${nelec_file} 读取有效 number of electrons。"
-		return 1
 	fi
-	nelec_integer=`awk -v n="$nelec" 'BEGIN{
-		rounded=int(n+0.5)
-		if(n>0 && (n-rounded<1.0e-7) && (rounded-n<1.0e-7)) printf "%d", rounded
-	}'`
-	if [ -z "$nelec_integer" ]; then
-		echo " 错误：当前电子数 ${nelec} 不是整数，无法自动确定 VBM/CBM band index。"
-		echo ' 请使用参考能量方法，或手动确认金属/带电体系的目标能带。'
-		return 1
-	fi
-
-	if [ $((nelec_integer % 2)) -eq 1 ]; then
-		band_input=''
-		for band_input in "${band_dir}"/*.bands.in "${band_dir}"/*.band.in; do
-			[ -f "$band_input" ] && break
-			band_input=''
-		done
-		if [ -n "$band_input" ] && grep -Eqi "^[[:space:]]*nspin[[:space:]]*=[[:space:]]*2([[:space:],]|$)" "$band_input"; then
-			echo " 错误：检测到奇数电子体系（nelec=${nelec_integer}）且 ${band_input} 使用 nspin=2。"
-			echo ' 自旋极化结果需要分别确认两个自旋通道的 VBM/CBM，不能按非自旋 band index 自动提取。'
-			return 1
-		fi
-		vbm_index=$(((nelec_integer + 1) / 2))
-		qe_print_odd_electron_notice "$nelec_integer" "按非自旋单重占据前沿带提取：VBM/SOMO=band ${vbm_index}，CBM/LUMO=band $((vbm_index + 1))"
-	else
-		vbm_index=$((nelec_integer / 2))
-	fi
+	[ "$nelec_file" -ef "$band_dir/band.out" ] || return 1
+	vbm_index=$(qbox_python -m qbox.postprocess.band_edges_sources rank "$band_dir" "$band_input") || return 1
 	cbm_index=$((vbm_index + 1))
 
-	available_bands=`qbox_python -m qbox.postprocess.band_edges "$band_dir/bands.dat.gnu" "$vbm_index" "$cbm_index" "$band_dir/VBM.dat" "$band_dir/CBM.dat"`
+	available_bands=`qbox_python -m qbox.postprocess.band_edges "$band_dir/bands.dat.gnu" "$vbm_index" "$cbm_index" "$band_dir/VBM.dat" "$band_dir/CBM.dat" "${extract_flags[@]}"`
 	local py_status=$?
 
 	if [ "$py_status" == "0" ]; then
+		qbox_python -m qbox.postprocess.band_edges_sources record "$band_dir" electron_count "$vbm_index" "$band_input" || return 1
 		echo " 已提取最高价带：${band_dir}/VBM.dat（band ${vbm_index}）"
 		echo " 已提取最低导带：${band_dir}/CBM.dat（band ${cbm_index}）"
 		return 0
 	elif [ "$py_status" == "2" ]; then
-		echo " 已提取最高价带：${band_dir}/VBM.dat（band ${vbm_index}）"
+		[ "${#extract_flags[@]}" -gt 0 ] || echo " 已提取最高价带：${band_dir}/VBM.dat（band ${vbm_index}）"
 		echo " 警告：未能提取 ${band_dir}/CBM.dat。"
 		echo " 当前 bands.dat.gnu 只有 ${available_bands} 条能带；最低导带需要 band ${cbm_index}。"
 		echo " 请在 ${band_dir}/*.bands.in 的 &SYSTEM 中设置 nbnd >= ${cbm_index}，重新运行 pw.x bands 和 bands.x。"
@@ -88,10 +65,13 @@ function qe_extract_band_edge_dat_by_reference (){
 		return 1
 	fi
 
+	qbox_python -m qbox.io.band_sources current "$band_dir/bands.dat.gnu" || return 1
 	qbox_python -m qbox.postprocess.band_edges_reference "$band_dir/bands.dat.gnu" "$reference_energy" "$band_dir/VBM.dat" "$band_dir/CBM.dat"
 	local status=$?
 	if [ "$status" == "0" ]; then
 		echo " 已按参考能量 ${reference_energy} eV 提取 ${band_dir}/VBM.dat 和 ${band_dir}/CBM.dat。"
+		qbox_python -m qbox.postprocess.band_edges_sources record "$band_dir" manual_reference "$reference_energy" ||
+			echo ' 仅保留指定分界的路径包络，未确认绝缘带边，不能据此拟合有效质量。' >&2
 	elif [ "$status" == "2" ]; then
 		echo " 警告：仅提取到 VBM.dat 或 CBM.dat 中的一部分。请检查参考能量是否位于带隙或目标能量窗口内。"
 	else
@@ -112,7 +92,7 @@ function qe_plot_extracted_band_edges (){
 		return 1
 	fi
 
-	qbox_python -m qbox.postprocess.band_edges_plot "$band_dir/bands.dat.gnu" "$band_dir/VBM.dat" "$band_dir/CBM.dat" "$output_prefix" "$band_dir/bands.out"
+	qbox_python -m qbox.postprocess.band_edges_plot "$band_dir/bands.dat.gnu" "$band_dir/VBM.dat" "$band_dir/CBM.dat" "$output_prefix" "$band_dir/bands.out" "${2:-}"
 }
 
 function qe_extract_band_edges_for_dir (){
@@ -126,8 +106,8 @@ function qe_extract_band_edges_for_dir (){
 
 	echo
 	qe_menu_read method '提取 VBM / CBM 的方法' '' '' \
-		'  1) 按电子数确定 band index（非自旋体系；偶数电子取 HOMO/LUMO，奇数电子取 SOMO/LUMO）' \
-		'  2) 输入参考能量：提取参考能量下方第一条完整能带为 VBM，上方第一条完整能带为 CBM' || return $?
+		'  1) 按电子数确定 band index（仅限已确认整带填充的非自旋标量体系）' \
+		'  2) 按指定参考能量提取路径包络，需另行核实占据及带隙' || return $?
 	case "$method" in
 		1)
 			if [ "$band_dir" == "BAND" ]; then
@@ -156,7 +136,7 @@ function qe_extract_band_edges_for_dir (){
 
 	plot_command="qe_plot_extracted_band_edges ${band_dir}"
 	if [ "$status" == "0" ] || [ "$status" == "2" ]; then
-		qe_plot_extracted_band_edges "$band_dir"
+		qe_plot_extracted_band_edges "$band_dir" "$method"
 		plot_status=$?
 	else
 		plot_status=1
@@ -226,12 +206,7 @@ function extract_qe_band_edges (){
 }
 
 function qe_find_band_input_for_dir (){
-	local band_dir="$1"
-	local f
-	for f in "${band_dir}"/*.bands.in "${band_dir}"/*.band.in; do
-		[ -f "$f" ] && echo "$f" && return 0
-	done
-	return 1
+	qbox_python -m qbox.io.band_sources find "$1"
 }
 
 function qe_find_output_file_for_dir (){

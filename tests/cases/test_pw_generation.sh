@@ -59,20 +59,10 @@ prepare_pw_generation_state() {
     band_kpath_points=20
     band_kpath_spacing='0.02'
 
-    # Keep the characterization independent of installed pseudo files while
-    # preserving the normal H/O, nonmagnetic defaults.
-    pseudo_dir_by_lib() { printf '%s\n' '/mock/SSSP'; }
-    # These formatting goldens intentionally use an unavailable /mock path.
-    # Exercise real species/pseudo rejection in test_species_ldos_identity.sh;
-    # here provide the validated writer rows for the fixed H/O fixture only.
-    qe_validate_selected_species() {
-        [ "$1" = SSSP ] && [ "${atmtype[1]}" = H ] && [ "${atmtype[2]}" = O ] || return 1
-        QE_VALIDATED_SPECIES_INDEX=([1]=1 [2]=8)
-        QE_VALIDATED_SPECIES_MASS=([1]="${atmmass[1]}" [2]="${atmmass[8]}")
-        QE_VALIDATED_SPECIES_PSEUDO=([1]="${SSSPlib[1]}" [2]="${SSSPlib[8]}")
-    }
+    (cd "$sandbox" && write_water_upfs) || return 1
+    pseudo_dir_by_lib() { printf '%s\n' "$sandbox/./mock/SSSP"; }
+    pseudo_file_by_lib() { printf '%s.UPF\n' "${atm[$2]}"; }
     default_cutoffs_from_pseudos() { printf '%s\n' '35 400'; }
-    qe_estimate_nelec_from_current_pwin_context() { printf '%s\n' '10'; }
 }
 
 generate_pw_case() {
@@ -174,7 +164,7 @@ test_magnetization_is_numeric_and_does_not_leak() {
         while IFS='|' read -r left right spin; do
             magarr[1]="$left" magarr[2]="$right"
             : > "$sandbox/system.in"
-            LC_ALL="$locale" qe_write_pw_system "$sandbox/system.in" || return 1
+            LC_ALL="$locale" qe_write_pw_system "$sandbox/system.in" <<<2 || return 1
             body="$(cat "$sandbox/system.in")"
             if [ "$spin" = 2 ]; then
                 assert_contains "$body" 'nspin           = 2' "missing spin for $left/$right under $locale" || return 1
@@ -244,6 +234,7 @@ test_pw_generation_goldens() {
             return 1
         }
         expected="$TESTS_DIR/fixtures/expected/pw/$expected"
+        normalize_water_dir "$sandbox/$output" || return 1
         assert_or_update_golden "$expected" "$sandbox/$output" \
             "PW output changed for $task" || return 1
     done <<'CASES'
@@ -270,6 +261,7 @@ test_pw_generation_without_symlink_support() {
             fail 'SCF generation requires symbolic-link support'
             exit 1
         }
+        normalize_water_dir water.scf.in || return 1
         assert_file_equals "$TESTS_DIR/fixtures/expected/pw/water.scf.in" water.scf.in || exit 1
         assert_file_equals "$STRUCTURE_FIXTURE" water.cif || exit 1
         assert_file_equals "$QE_TMP_FIXTURE" water_QE.tmp || exit 1

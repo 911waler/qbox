@@ -614,20 +614,21 @@ test_input_generation_does_not_require_pw_executable() {
         prefix='runtime'
         QE_STRUCT_TMP="$sandbox/runtime_QE.tmp"
         printf '%s\n' \
+            '&SYSTEM ibrav=0, nat=2, ntyp=1 /' \
             'CELL_PARAMETERS angstrom' \
             '10 0 0' \
             '0 10 0' \
             '0 0 10' \
             'ATOMIC_POSITIONS angstrom' \
-            'H 0 0 0' >"$QE_STRUCT_TMP"
-        natm=1
+            'H 0 0 0' 'H 0 0 .74' >"$QE_STRUCT_TMP"
+        natm=2
         ntyp=1
-        begcellpos=2
-        endcellpos=4
-        begatmpos=6
-        endatmpos=6
+        begcellpos=3
+        endcellpos=5
+        begatmpos=7
+        endatmpos=8
         atmtype[1]='H'
-        Natmtype[1]=1
+        Natmtype[1]=2
         magarr[1]=0
         lsda=''
         atm[1]='H'
@@ -651,16 +652,16 @@ test_input_generation_does_not_require_pw_executable() {
         pwin_ecutwfc_override=''
         pwin_ecutrho_override=''
         mkdir "$sandbox/pseudos"
-        printf '<UPF version="2.0.1"><PP_HEADER element="H" pseudo_type="NC"/></UPF>\n' > "$sandbox/pseudos/H.UPF"
+        printf '<UPF version="2.0.1"><PP_HEADER element="H" pseudo_type="NC" z_valence="1" functional="PBE"/></UPF>\n' > "$sandbox/pseudos/H.UPF"
         pseudo_dir_by_lib() { printf '%s\n' "$sandbox/pseudos"; }
         pseudo_file_by_lib() { printf '%s\n' 'H.UPF'; }
-        qe_estimate_nelec_from_current_pwin_context() { printf '%s\n' '1'; }
+        qe_estimate_nelec_from_current_pwin_context() { printf '%s\n' '2'; }
         default_cutoffs_from_pseudos() { printf '%s\n' '35 400'; }
         rtask='energy'
-        qe_generate_pw_input >/dev/null 2>generation.err || exit 1
+        qe_generate_pw_input >/dev/null 2>generation.err || { cat generation.err; exit 1; }
         [ -s runtime.scf.in ] || exit 1
         [ ! -e "$bin/pw.x" ] || exit 1
-        [ ! -s generation.err ] || exit 1
+        if grep -q '[^[:space:]]' generation.err; then cat generation.err; exit 1; fi
     ) || {
         fail 'PW input generation unexpectedly required pw.x'
         return 1

@@ -15,6 +15,7 @@ HBAR = 1.054571817e-34       # J·s
 EV_TO_J = 1.602176634e-19    # J/eV
 ANGSTROM_TO_M = 1e-10        # m/Å
 M0 = 9.1093837015e-31        # kg
+FREE_ELECTRON_CURVATURE = HBAR**2 / (M0 * EV_TO_J * ANGSTROM_TO_M**2)  # eV Å²
 
 
 def read_band_dat(path: str) -> Tuple[np.ndarray, np.ndarray]:
@@ -26,7 +27,7 @@ def read_band_dat(path: str) -> Tuple[np.ndarray, np.ndarray]:
                 continue
             parts = s.split()
             if len(parts) < 2:
-                continue
+                raise ValueError(f"{path} 中存在不完整的 k 点记录")
             data.append((float(parts[0]), float(parts[1])))
     if not data:
         raise RuntimeError(f"未从 {path} 读到任何有效数据。")
@@ -36,7 +37,7 @@ def read_band_dat(path: str) -> Tuple[np.ndarray, np.ndarray]:
 
 def read_klabels(path: str) -> List[Tuple[str, float]]:
     labels: List[Tuple[str, float]] = []
-    pattern = re.compile(r"^\s*([A-Za-z0-9_\|\-]+)\s+([-+]?\d*\.?\d+(?:[Ee][-+]?\d+)?)\s*$")
+    pattern = re.compile(r"^\s*(\S+)\s+([-+]?\d*\.?\d+(?:[Ee][-+]?\d+)?)\s*$")
     with open(path, "r", encoding="utf-8", errors="ignore") as f:
         for line in f:
             s = line.strip()
@@ -71,11 +72,11 @@ def resolve_label_for_role(label: str, role: str) -> str:
     """
     if "|" not in label:
         return label
-    left, right = label.split("|", 1)
+    parts = label.split("|")
     if role == "seg_start":
-        return right.strip()
+        return parts[-1].strip()
     if role == "seg_end":
-        return left.strip()
+        return parts[0].strip()
     return label
 
 
@@ -103,14 +104,6 @@ def split_into_segments(k: np.ndarray, tol: float) -> List[Tuple[int, int]]:
         if b - a >= 2:
             segments.append((a, b - 1))
     return segments
-
-
-def find_segments_touching_k0(k: np.ndarray, segments: List[Tuple[int, int]], k0: float, tol: float) -> List[int]:
-    hit: List[int] = []
-    for si, (s, e) in enumerate(segments):
-        if np.any(np.abs(k[s:e+1] - k0) <= tol):
-            hit.append(si)
-    return hit
 
 
 def _robust_median_k_step(k: np.ndarray) -> float:
@@ -145,85 +138,44 @@ def select_valley_minima_indices(
 
     valley_minima: List[int] = []
     valley_info: Dict[int, Dict[str, Any]] = {}
-    valley_id = 0
-
     raw_set = set(raw_candidates)
-
     for si, (s, e) in enumerate(segments):
-        seg_candidates = [idx for idx in range(s, e + 1) if idx in raw_set]
-        if not seg_candidates:
-            continue
-        seg_candidates.sort(key=lambda i: k[i])
-
-        cluster: List[int] = [seg_candidates[0]]
-        for idx in seg_candidates[1:]:
-            prev = cluster[-1]
-            if abs(float(k[idx]) - float(k[prev])) <= valley_gap_k_eff:
-                cluster.append(idx)
-            else:
-                rep = min(cluster, key=lambda ii: (E[ii], abs(k[ii] - k[cluster[len(cluster)//2]])))
-                valley_minima.append(int(rep))
-                valley_info[valley_id] = {
-                    "segment_id": si,
-                    "members": cluster[:],
-                    "rep": int(rep),
-                    "rep_k": float(k[rep]),
-                    "rep_E": float(E[rep]),
+        # A valley can be a flat bottom. A higher intervening sample, even
+        # inside emin_tol, separates distinct local minima on the same line.
+        i = s
+        while i <= e:
+            first = i
+            while i < e and E[i+1] == E[first] and k[i+1] - k[i] <= valley_gap_k_eff:
+                i += 1
+            if (first in raw_set and (first == s or E[first-1] >= E[first])
+                    and (i == e or E[i+1] >= E[i])):
+                rep = (first+i+1) // 2
+                valley_info[len(valley_minima)] = {
+                    "segment_id": si, "members": list(range(first, i+1)), "rep": rep,
+                    "rep_k": float(k[rep]), "rep_E": float(E[rep]),
                     "valley_gap_k_eff": valley_gap_k_eff,
                 }
-                valley_id += 1
-                cluster = [idx]
+                valley_minima.append(rep)
+            i += 1
 
-        if cluster:
-            rep = min(cluster, key=lambda ii: (E[ii], abs(k[ii] - k[cluster[len(cluster)//2]])))
-            valley_minima.append(int(rep))
-            valley_info[valley_id] = {
-                "segment_id": si,
-                "members": cluster[:],
-                "rep": int(rep),
-                "rep_k": float(k[rep]),
-                "rep_E": float(E[rep]),
-                "valley_gap_k_eff": valley_gap_k_eff,
-            }
-            valley_id += 1
-
+    # Equal abscissae on adjacent segments can denote unrelated points X|Y.
     valley_minima.sort(key=lambda i: (E[i], k[i]))
-    final: List[int] = []
-    for idx in valley_minima:
-        if not final:
-            final.append(idx)
-            continue
-        if abs(float(k[idx]) - float(k[final[-1]])) <= valley_gap_k_eff:
-            if float(E[idx]) < float(E[final[-1]]) - 1e-12:
-                final[-1] = idx
-        else:
-            final.append(idx)
-
-    return final, valley_info
+    return valley_minima, valley_info
 
 
 def quad_fit_effective_mass(k_fit: np.ndarray, E_fit: np.ndarray, k0: float) -> Dict[str, float]:
     x = k_fit - k0
-    a, b, c = np.polyfit(x, E_fit, 2)
-
-    E_pred = a * x**2 + b * x + c
-    resid = E_fit - E_pred
-
-    mse = float(np.mean(resid**2))
-    rmse = float(np.sqrt(mse))
-
-    ss_res = float(np.sum(resid**2))
-    ss_tot = float(np.sum((E_fit - float(np.mean(E_fit)))**2))
-    r2 = float("nan") if ss_tot <= 0.0 else float(1.0 - ss_res / ss_tot)
-
+    y = E_fit - E_fit[np.argmin(np.abs(x))]
+    a, b, c = np.polyfit(x, y, 2)
+    resid = y - ((a*x + b)*x + c)
+    ss_res = float(resid @ resid)
+    rmse = math.sqrt(ss_res / len(y))
+    ss_tot = float(np.sum((y - np.mean(y))**2))
+    r2 = float("nan") if ss_tot <= 0.0 else 1.0 - ss_res / ss_tot
+    # A straight line can acquire tiny positive curvature from roundoff.
     curvature_eVA2 = 2.0 * a
-    curvature_SI = curvature_eVA2 * EV_TO_J * (ANGSTROM_TO_M ** 2)
-
-    if curvature_SI <= 0:
-        mstar_m0 = float("nan")
-    else:
-        mstar = (HBAR ** 2) / curvature_SI
-        mstar_m0 = float(mstar / M0)
+    resolved = a * np.ptp(x)**2 > len(x) * math.ulp(float(np.max(np.abs(E_fit))))
+    mstar_m0 = FREE_ELECTRON_CURVATURE / curvature_eVA2 if resolved else math.nan
 
     return {
         "curvature_eVA2": float(curvature_eVA2),
@@ -255,9 +207,9 @@ def pick_points_one_side_indices(
     E0 = float(E[idx0])
 
     if side == "left":
-        walk = list(range(idx0, s - 1, -1))
+        walk = range(idx0, s - 1, -1)
     elif side == "right":
-        walk = list(range(idx0, e + 1, 1))
+        walk = range(idx0, e + 1)
     else:
         raise ValueError("side must be 'left' or 'right'.")
 
@@ -268,20 +220,18 @@ def pick_points_one_side_indices(
         if dk_window > 0 and abs(float(k[ii]) - k0) > dk_window:
             break
 
-        if valley_Ewin > 0 and float(E[ii]) > E0 + valley_Ewin:
-            if ii != idx0:
-                break
-
-        if prev_i is not None:
-            if abs(float(E[ii]) - float(E[prev_i])) > jump_tol:
-                break
+        if valley_Ewin > 0 and E[ii] > E0 + valley_Ewin:
+            break
+        if prev_i is not None and not 0 <= E[ii] - E[prev_i] <= jump_tol:
+            # Stop at the barrier instead of fitting through another valley.
+            break
 
         chosen.append(ii)
         prev_i = ii
         if len(chosen) >= npts:
             break
 
-    chosen = sorted(set(chosen), key=lambda i: k[i])
+    chosen.sort()
     return k[chosen], E[chosen], chosen
 
 
@@ -310,6 +260,12 @@ def _merge_klabels(klabels: List[Tuple[str, float]], k_tol: float) -> List[Tuple
     return merged
 
 
+def _plot_segments(ax, k, E, label, linewidth):
+    for start, end in split_into_segments(k, 0.0):
+        ax.plot(k[start:end+1], E[start:end+1], linewidth=linewidth, label=label)
+        label = None
+
+
 def plot_band_with_fit_points(
     k: np.ndarray, E: np.ndarray,
     cbm_indices: List[int],
@@ -326,7 +282,7 @@ def plot_band_with_fit_points(
     ax = fig.add_subplot(111)
 
     band_lw = 1.5
-    ax.plot(k, E, linewidth=band_lw, label="Band (CBM.dat)")
+    _plot_segments(ax, k, E, "Band (CBM.dat)", band_lw)
 
     cbm_ms = 13.0
     cbm_mew = 0.1 * band_lw
@@ -354,7 +310,7 @@ def plot_band_with_fit_points(
                 linestyle="None",
                 label=label)
 
-    merged = _merge_klabels(klabels, k_tol=max(5e-4, tol))
+    merged = _merge_klabels(klabels, k_tol=0.0)
     xticks, xticklabels = [], []
     for kv, names in merged:
         ax.axvline(kv, linestyle="--", linewidth=1.0)
@@ -428,7 +384,7 @@ def plot_band_em_detail(
         if cbm_idx in cbm_to_fitidxs:
             cbm_to_fitidxs[cbm_idx].extend(list(rec["fit_indices"]))
 
-    merged = _merge_klabels(klabels, k_tol=max(5e-4, tol))
+    merged = _merge_klabels(klabels, k_tol=0.0)
 
     def _nearest_hsp_labels_around_k0(k0: float) -> Tuple[Optional[str], Optional[str]]:
         """
@@ -490,11 +446,7 @@ def plot_band_em_detail(
             ymax = E0 + Ewin
 
             mask_x = (k >= kmin) & (k <= kmax)
-            if np.any(mask_x):
-                ax.plot(k[mask_x], E[mask_x], linewidth=band_lw, label="Band (zoom)")
-            else:
-                ax.plot([k0], [E0], marker=r"$\ast$", markersize=cbm_ms,
-                        markeredgewidth=cbm_mew, linestyle="None", label="CBM")
+            _plot_segments(ax, k[mask_x], E[mask_x], "Band (zoom)", band_lw)
 
             ax.plot([k0], [E0], marker=r"$\ast$", markersize=cbm_ms,
                     markeredgewidth=cbm_mew, linestyle="None", label="CBM")
@@ -602,21 +554,22 @@ def main(argv=None):
     parser.add_argument("-o", "--out", default="EM.dat")
     parser.add_argument("--png", default="band-em.png")
     parser.add_argument("--png_detail", default="band-em-detail.png")
+    parser.add_argument("--unfold-branches", action="store_true",
+                        help="要求每个展开拟合窗口均来自相同、清晰且有正谱权重的分支")
     parser.add_argument("--npts", type=int, default=6)
     parser.add_argument("--dk", type=float, default=0.0)
-    parser.add_argument("--tol", type=float, default=1e-3, help="重复k分段/标签匹配容差（建议 1e-3）")
+    parser.add_argument("--tol", type=float, default=1e-3, help="高对称点标签匹配容差（建议 1e-3）")
     parser.add_argument("--emin_tol", type=float, default=1e-6,
                         help="判定“接近全局最低能量”的容差 (eV)。例如 1e-5~1e-4 可更宽松")
 
-    # valley 聚类参数（保留你现在可正常跑的逻辑）
+    # Equal-energy plateaus only.
     parser.add_argument("--valley_gap_k", type=float, default=0.0,
-                        help="同一能谷内低能点在 k 上允许的最大间隔。<=0 表示自动估计。")
+                        help="同一谷底平台内相邻等能点在 k 上允许的最大间隔。<=0 表示自动估计。")
     parser.add_argument("--valley_gap_factor", type=float, default=3.0,
                         help="valley_gap_k 自动估计系数：valley_gap_k = factor * median(k-step)。默认 3.0。")
 
-    # 新增：解决 M|H 这类重复 k 处“另一段不是 CBM 但仍取点”
-    parser.add_argument("--seg_match_etol", type=float, default=5e-3,
-                        help="若 k0 命中多个 segment，只保留 |E(seg_k0)-E_ref|<=该阈值 的 segment (eV)。")
+    parser.add_argument("--seg_match_etol", type=float,
+                        help="旧版兼容选项，已按分段独立选谷，能窗请使用 --emin_tol。")
 
     # 新增：取点截断，避免端点不属于谷底还继续取点
     parser.add_argument("--valley_Ewin", type=float, default=0.20,
@@ -628,17 +581,35 @@ def main(argv=None):
 
     k, E = read_band_dat(args.band)
     labels = read_klabels(args.labels)
+    branches = None
+    if args.unfold_branches:
+        branches = np.loadtxt(args.band, ndmin=2, usecols=(2, 3))
+        if branches.shape != (len(k), 2) or not np.all(np.isfinite(branches)) or np.any(branches[:, 1] <= 0):
+            raise SystemExit("展开能带分支或谱权重无效，停止拟合。")
+        if not math.isfinite(args.jump_tol) or args.jump_tol <= 0:
+            raise SystemExit("展开带拟合需要正的相邻能量跳跃阈值。")
+
+    def check_window(indices):
+        if branches is None:
+            return
+        selected = branches[indices, 0]
+        if selected[0] <= 0 or np.any(selected != selected[0]):
+            raise SystemExit("拟合窗口内展开能带分支发生切换或简并，无法确定同一支，仅保留包络。")
 
     Emin = float(np.min(E))
     raw_candidates = np.where(E <= Emin + args.emin_tol)[0].astype(int).tolist()
     if not raw_candidates:
         raise RuntimeError("未找到 CBM 低能候选点（不应发生）。")
 
-    segments = split_into_segments(k, tol=args.tol)
+    # Generated paths duplicate the exact endpoint. A dense but nonzero
+    # sampling interval may be smaller than the label matching tolerance.
+    if np.any(~np.isfinite(k)) or np.any(~np.isfinite(E)) or np.any(np.diff(k) < 0):
+        raise SystemExit("拟合需要有限能量及非递减的 k 距离。")
+    segments = split_into_segments(k, tol=0.0)
     if not segments:
-        raise RuntimeError("未识别到 segment，请检查 tol 或数据是否含重复 k。")
+        raise RuntimeError("未识别到有效的非零长度路径段。")
 
-    cbm_candidates, _ = select_valley_minima_indices(
+    cbm_candidates, valleys = select_valley_minima_indices(
         k=k, E=E, segments=segments,
         emin_tol=args.emin_tol,
         valley_gap_k=(args.valley_gap_k if args.valley_gap_k > 0 else None),
@@ -648,96 +619,42 @@ def main(argv=None):
         raise RuntimeError("聚类后未得到任何 valley CBM 点（请检查 emin_tol/数据）。")
 
     fit_records: List[Dict[str, Any]] = []
-    written_rows: set = set()
     rows_out: List[str] = []
+    segment_for = {v["rep"]: v["segment_id"] for v in valleys.values()}
+    if args.seg_match_etol is not None:
+        print("已按路径段独立选谷，忽略旧参数 --seg_match_etol。")
 
-    for cbm_rank, idx_min in enumerate(cbm_candidates):
-        k0 = float(k[idx_min])
-        E_ref = float(E[idx_min])  # valley 代表点能量
+    for cbm_rank, j in enumerate(cbm_candidates, 1):
+        si = segment_for[j]
+        s, e = segments[si]
+        k0, E0 = float(k[j]), float(E[j])
+        left = label_at_k_with_role(float(k[s]), labels, args.tol, "seg_start", "START")
+        right = label_at_k_with_role(float(k[e]), labels, args.tol, "seg_end", "END")
+        if j in (s, e):
+            cbm = left if j == s else right
+        else:
+            cbm = label_at_k_with_role(k0, labels, 0.0, "point", f"CBM{cbm_rank}")
 
-        seg_ids = find_segments_touching_k0(k, segments, k0, tol=args.tol)
-        if not seg_ids:
-            for si, (s, e) in enumerate(segments):
-                if s <= idx_min <= e:
-                    seg_ids = [si]
-                    break
-
-        seg_ids_filtered: List[int] = []
-        for si in seg_ids:
-            s, e = segments[si]
-            local_indices = np.arange(s, e + 1)
-            j = int(local_indices[np.argmin(np.abs(k[s:e+1] - k0))])
-            if abs(float(E[j]) - E_ref) <= args.seg_match_etol:
-                seg_ids_filtered.append(si)
-
-        if not seg_ids_filtered:
-            for si, (s, e) in enumerate(segments):
-                if s <= idx_min <= e:
-                    seg_ids_filtered = [si]
-                    break
-
-        for si in seg_ids_filtered:
-            s, e = segments[si]
-            local_indices = np.arange(s, e + 1)
-            j = int(local_indices[np.argmin(np.abs(k[s:e+1] - k0))])
-
-            k0_seg = float(k[j])
-            E0_seg = float(E[j])
-
-            seg_start_label = label_at_k_with_role(float(k[s]), labels, tol=max(args.tol, 5e-4),
-                                                   role="seg_start", fallback="START")
-            seg_end_label = label_at_k_with_role(float(k[e]), labels, tol=max(args.tol, 5e-4),
-                                                 role="seg_end", fallback="END")
-
-            cbm_role = "point"
-            if abs(k0_seg - k[s]) <= max(args.tol, 5e-4):
-                cbm_role = "seg_start"
-            if abs(k0_seg - k[e]) <= max(args.tol, 5e-4):
-                cbm_role = "seg_end"
-            cbm_label = label_at_k_with_role(k0_seg, labels, tol=max(args.tol, 5e-4),
-                                             role=cbm_role, fallback=f"CBM{cbm_rank+1}")
-
-            # 左
+        for side, end in (("left", left), ("right", right)):
             k_fit, E_fit, idxs = pick_points_one_side_indices(
-                k, E, j, (s, e), "left", args.npts, args.dk,
+                k, E, j, (s, e), side, args.npts, args.dk,
                 valley_Ewin=args.valley_Ewin, jump_tol=args.jump_tol
             )
-            if len(idxs) >= 3:
-                fit = quad_fit_effective_mass(k_fit, E_fit, k0_seg)
-                dir_name = make_direction_name(cbm_label, seg_start_label)
-                key = (idx_min, si, dir_name)
-                if (key not in written_rows and fit["mstar_m0"] > 0
-                        and all(math.isfinite(value) for value in fit.values())):
-                    written_rows.add(key)
-                    fit_records.append({"cbm_idx": idx_min, "dir_name": f"{dir_name} (idx={idx_min})", "fit_indices": idxs})
-
-                    note = "" if math.isfinite(fit["mstar_m0"]) else "WARNING: curvature<=0/拟合失败"
-                    rows_out.append(
-                        f"{idx_min:6d}  {si:3d}  {dir_name:<18s}  {k0_seg:10.6f}  {E0_seg:10.6f}  "
-                        f"{fit['curvature_eVA2']:14.6f}  {fit['mstar_m0']:10.6f}  "
-                        f"{fit['r2']:8.5f}  {fit['rmse_eV']:10.6e}  {note}"
-                    )
-
-            # 右
-            k_fit, E_fit, idxs = pick_points_one_side_indices(
-                k, E, j, (s, e), "right", args.npts, args.dk,
-                valley_Ewin=args.valley_Ewin, jump_tol=args.jump_tol
+            if len(idxs) < 3:
+                continue
+            check_window(idxs)
+            fit = quad_fit_effective_mass(k_fit, E_fit, k0)
+            if not all(math.isfinite(value) for value in fit.values()) or fit["mstar_m0"] <= 0:
+                continue
+            direction = make_direction_name(cbm, end)
+            if left == right:
+                direction += f"({side})"
+            fit_records.append({"cbm_idx": j, "dir_name": f"{direction} (idx={j})", "fit_indices": idxs})
+            rows_out.append(
+                f"{j:6d}  {si:3d}  {direction:<18s}  {k0:14.10g}  {E0:14.10g}  "
+                f"{fit['curvature_eVA2']:14.10g}  {fit['mstar_m0']:14.10g}  "
+                f"{fit['r2']:8.5f}  {fit['rmse_eV']:10.6e}"
             )
-            if len(idxs) >= 3:
-                fit = quad_fit_effective_mass(k_fit, E_fit, k0_seg)
-                dir_name = make_direction_name(cbm_label, seg_end_label)
-                key = (idx_min, si, dir_name)
-                if (key not in written_rows and fit["mstar_m0"] > 0
-                        and all(math.isfinite(value) for value in fit.values())):
-                    written_rows.add(key)
-                    fit_records.append({"cbm_idx": idx_min, "dir_name": f"{dir_name} (idx={idx_min})", "fit_indices": idxs})
-
-                    note = "" if math.isfinite(fit["mstar_m0"]) else "WARNING: curvature<=0/拟合失败"
-                    rows_out.append(
-                        f"{idx_min:6d}  {si:3d}  {dir_name:<18s}  {k0_seg:10.6f}  {E0_seg:10.6f}  "
-                        f"{fit['curvature_eVA2']:14.6f}  {fit['mstar_m0']:10.6f}  "
-                        f"{fit['r2']:8.5f}  {fit['rmse_eV']:10.6e}  {note}"
-                    )
 
     if not rows_out:
         raise RuntimeError("无可用的有效质量拟合：需要至少三个有效取点及有限正曲率；请检查输入和拟合窗口。")
@@ -755,9 +672,9 @@ def main(argv=None):
             fw.write(f"# Emin = {Emin:.10f} eV, emin_tol = {args.emin_tol} eV\n")
             fw.write(f"# raw low-E candidates = {len(raw_candidates)}, valley minima after clustering = {len(cbm_candidates)}\n")
             fw.write(f"# valley_gap_k = {auto_gap:.6g} (k unit), valley_gap_factor={args.valley_gap_factor}, median(k-step)={dk_med:.6g}\n")
-            fw.write(f"# seg_match_etol={args.seg_match_etol} eV, valley_Ewin={args.valley_Ewin} eV, jump_tol={args.jump_tol} eV\n")
+            fw.write(f"# emin_tol={args.emin_tol} eV, valley_Ewin={args.valley_Ewin} eV, jump_tol={args.jump_tol} eV\n")
             fw.write(f"# npts={args.npts}, dk={args.dk}, tol={args.tol}\n")
-            fw.write("# cbm_idx  segment_id  direction(CBM->END)  k0  E0  d2E/dk2(eV·Å^2)  m_eff(m0)  R2  RMSE(eV)  note\n")
+            fw.write("# cbm_idx  segment_id  direction(CBM->END)  k0  E0  d2E/dk2(eV·Å^2)  m_eff(m0)  R2  RMSE(eV)\n")
             for line in rows_out:
                 fw.write(line + "\n")
         os.replace(staged_output, args.out)

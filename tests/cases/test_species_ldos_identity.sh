@@ -83,7 +83,7 @@ prepare_ldos_case() {
     case "$input_name" in *.scf.in) calculation=scf ;; esac
     mkdir -p "$sandbox/saved data"
     printf "&CONTROL calculation='%s', prefix='%s', outdir='./saved data' /\n" "$calculation" "$input_prefix" > "$sandbox/$input_name"
-    printf 'Writing output to ./saved data/%s.save/\nFFT dimensions: ( 12, 12, 12 )\nthe Fermi energy is 5.0 ev\n' "$reference_prefix" > "$sandbox/nscf.out"
+    printf 'Writing output to ./saved data/%s.save/\nFFT dimensions: ( 12, 12, 12 )\nthe Fermi energy is 5.0 ev\nJOB DONE.\n' "$reference_prefix" > "$sandbox/nscf.out"
     fname1="$sandbox/$input_name"
     prefix="${input_name%.*}"
 }
@@ -107,11 +107,15 @@ test_ldos_conflict_preserves_old_output_and_explicit_choice_resolves() {
     printf 'KEEP\n' > "$sandbox/LDOS/ldos.in"
     if ( set +u; cd "$sandbox" && qe_generate_ldos_input <<<0 >run.log 2>&1 ); then fail 'accepted conflicting input/reference identities'; return 1; fi
     assert_eq KEEP "$(cat "$sandbox/LDOS/ldos.in")" || return 1
-    assert_contains "$(cat "$sandbox/run.log")" conflict || return 1
-    ( set +u; cd "$sandbox" && qe_generate_ldos_input <<< $'2\nreference_identity\n0' >override.log 2>&1 ) || return 1
-    assert_contains "$(cat "$sandbox/LDOS/ldos.in")" "prefix        = 'reference_identity'" || return 1
-    ( set +u; cd "$sandbox" && qe_generate_ldos_input <<< $'2\n\n0' >accept-default.log 2>&1 ) || { cat "$sandbox/accept-default.log"; return 1; }
-    assert_contains "$(cat "$sandbox/LDOS/ldos.in")" "prefix        = 'reference_identity'" || return 1
+    assert_contains "$(cat "$sandbox/run.log")" '未找到同时匹配' || return 1
+    if (set +u; cd "$sandbox" && qe_generate_ldos_input <<< $'2\nreference_identity\n0' >override.log 2>&1); then
+        fail 'a prefix alone must not override the selected PW file'
+        return 1
+    fi
+    assert_eq KEEP "$(cat "$sandbox/LDOS/ldos.in")" || return 1
+    sed -i s/input_identity/reference_identity/g "$fname1"
+    (set +u; cd "$sandbox" && qe_generate_ldos_input <<<0 >resolved.log 2>&1) || return 1
+    assert_contains "$(cat "$sandbox/LDOS/ldos.in")" "prefix        = 'reference_identity'"
 }
 
 test_ldos_reference_precedes_cif_path_and_suffix_fallback() {
@@ -124,11 +128,11 @@ test_ldos_reference_precedes_cif_path_and_suffix_fallback() {
     for suffix in scf nscf SCF NSCF; do
         sandbox="$(new_sandbox)"
         prepare_ldos_case "$sandbox" "model.$suffix.in" model model
-        printf '&CONTROL calculation="%s" /\n' "$suffix" > "$fname1"
-        sed -i '/Writing output/d' "$sandbox/nscf.out"
+        printf '&CONTROL calculation="%s", outdir="./saved data" /\n' "${suffix,,}" > "$fname1"
+        sed -i 's/model.save/pwscf.save/' "$sandbox/nscf.out"
         qe_set_input_path "$fname1" || return 1
         ( set +u; cd "$sandbox" && qe_generate_ldos_input <<<0 >run.log 2>&1 ) || return 1
-        assert_contains "$(cat "$sandbox/LDOS/ldos.in")" "prefix        = 'model'" || return 1
+        assert_contains "$(cat "$sandbox/LDOS/ldos.in")" "prefix        = 'pwscf'" || return 1
     done
 }
 
@@ -137,10 +141,10 @@ test_public_ldos_normalizes_inferred_suffix_fallback() {
     for suffix in scf nscf SCF NSCF; do
         sandbox="$(new_sandbox)"
         prepare_ldos_case "$sandbox" "model.$suffix.in" model model
-        printf '&CONTROL calculation="%s" /\n' "$suffix" > "$fname1"
-        sed -i '/Writing output/d' "$sandbox/nscf.out"
+        printf '&CONTROL calculation="%s", outdir="./saved data" /\n' "${suffix,,}" > "$fname1"
+        sed -i 's/model.save/pwscf.save/' "$sandbox/nscf.out"
         ( cd "$sandbox" && QBOX_TEST_MODE=0 bash "$PROJECT_ROOT/qbox" --task 5 "$fname1" <<< $'2\n0' >public.log 2>&1 ) || { cat "$sandbox/public.log"; return 1; }
-        assert_contains "$(cat "$sandbox/LDOS/ldos.in")" "prefix        = 'model'" || return 1
+        assert_contains "$(cat "$sandbox/LDOS/ldos.in")" "prefix        = 'pwscf'" || return 1
     done
 }
 
@@ -158,7 +162,7 @@ run_test 'selected UPF1/UPF2 NC USPP PAW and species labels' test_species_accept
 run_test 'invalid mass, mismatched/missing/unreadable pseudo rejected' test_species_rejects_bad_mass_and_pseudo
 run_test 'LDOS actual prefix/outdir from SCF and NSCF input paths' test_ldos_reads_actual_prefix_and_outdir_for_scf_nscf_paths
 run_test 'LDOS identity conflict and explicit user resolution' test_ldos_conflict_preserves_old_output_and_explicit_choice_resolves
-run_test 'LDOS CIF reference and suffix fallback identities' test_ldos_reference_precedes_cif_path_and_suffix_fallback
+run_test 'LDOS CIF reference and default PW prefix identities' test_ldos_reference_precedes_cif_path_and_suffix_fallback
 run_test 'public task5 NSCF input retains actual calculation identity' test_public_ldos_path_preserves_calculation_identity
-run_test 'public task5 normalizes inferred SCF/NSCF suffix fallback' test_public_ldos_normalizes_inferred_suffix_fallback
+run_test 'public task5 uses the PW default for implicit prefixes' test_public_ldos_normalizes_inferred_suffix_fallback
 finish_tests

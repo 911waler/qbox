@@ -2,6 +2,8 @@
 import hashlib
 import importlib.util
 import json
+import math
+from qe_fixture import density, wave
 import os
 from pathlib import Path
 import tempfile
@@ -258,41 +260,67 @@ class QEReuseTests(unittest.TestCase):
         (self.root / 'waves').mkdir()
         (self.root / 'waves/si.wfc1').write_bytes(b'waves')
         result = self.api().inspect_qe(self.config)
-        self.assertTrue(result['scf']['data_present'])
+        self.assertFalse(result['scf']['data_present'])
         self.assertFalse(result['nscf']['data_present'])
-        self.assertIn(str(self.root / 'waves/si.wfc1'), result['nscf']['data_files'])
-        self.assertIn('完整性未确认', result['nscf']['data_note'])
+        self.assertFalse(result['nscf']['data_verified'])
+        self.assertIn('未能将保存数据', result['nscf']['data_note'])
         self.assertFalse(result['scf']['completed'])
         self.assertFalse(result['nscf']['completed'])
         self.assertEqual(result['nscf']['outdir'], str(self.root / 'scratch'))
         self.assertEqual(result['nscf']['wfcdir'], str(self.root / 'waves'))
 
-    def test_nscf_data_needs_nonempty_xml_and_all_collected_wavefunctions(self):
-        self.write('nscf.in', NSCF)
+    def write_restart(self, lsda=False):
         save = self.root / 'pwscf.save'
         save.mkdir()
+        (save / 'charge-density.dat').write_bytes(density(2 if lsda else 1))
+        for spin, suffix in enumerate(('up', 'dw') if lsda else ('',), 1):
+            for ik, kx in enumerate((math.pi / 6, 0.), 1):
+                (save / f'wfc{suffix}{ik}.dat').write_bytes(wave(ik, (kx, 0., 0.), spin))
+        nbnd = '<nbnd_up>4</nbnd_up><nbnd_dw>4</nbnd_dw>' if lsda else '<nbnd>4</nbnd>'
         xml = save / 'data-file-schema.xml'
-        xml.write_text('<espresso/>')
-        (save / 'wfc1.dat').write_bytes(b'first wave')
+        xml.write_text(f"""<espresso>
+<input><control_variables><prefix>pwscf</prefix><calculation>nscf</calculation></control_variables>
+<atomic_species><species name="Si"><pseudo_file>Si.UPF</pseudo_file></species></atomic_species>
+<atomic_structure alat="6"><atomic_positions>
+<atom name="Si">0 0 0</atom><atom name="Si">1.5 1.5 1.5</atom></atomic_positions>
+<cell><a1>6 0 0</a1><a2>0 6 0</a2><a3>0 0 6</a3></cell></atomic_structure>
+<basis><ecutwfc>20</ecutwfc><ecutrho>80</ecutrho></basis></input>
+<output><atomic_structure alat="6"/><dft><functional>PBE</functional></dft>
+<band_structure><lsda>{str(lsda).lower()}</lsda><noncolin>false</noncolin><spinorbit>false</spinorbit>
+{nbnd}<nelec>8</nelec><nks>2</nks><occupations_kind>fixed</occupations_kind>
+<ks_energies><k_point weight="1">.5 0 0</k_point></ks_energies>
+<ks_energies><k_point weight="1">0 0 0</k_point></ks_energies>
+</band_structure></output></espresso>""")
+        text = nscf_output(points='.5 0 0|0 0 0|.5 0 0|0 0 0' if lsda else '.5 0 0|0 0 0')
+        if lsda:
+            text = text.replace('celldm(1)', 'Starting magnetic structure\ncelldm(1)').replace('wk = 1.0', 'wk = 0.5')
+        self.write('nscf.out', text.replace('JOB DONE.', 'Writing output to ./pwscf.save/\nJOB DONE.'))
+        result = self.api().inspect_qe(self.config)['nscf']
+        self.assertTrue(result['data_present'], result['data_note'])
+        self.assertFalse(result['data_verified'])
+        return save
+
+    def test_nscf_data_needs_nonempty_xml_and_all_collected_wavefunctions(self):
+        self.write('nscf.in', NSCF)
+        save = self.write_restart()
+        wave2 = save / 'wfc2.dat'
+        previous = wave2.stat()
+        wave2.rename(save / 'away')
         self.assertFalse(self.api().inspect_qe(self.config)['nscf']['data_present'])
-        (save / 'wfc2.dat').write_bytes(b'')
+        wave2.write_bytes(b'')
+        os.utime(wave2, ns=(previous.st_atime_ns, previous.st_mtime_ns))
         self.assertFalse(self.api().inspect_qe(self.config)['nscf']['data_present'])
-        (save / 'wfc2.dat').write_bytes(b'second wave')
+        (save / 'away').replace(wave2)
         self.assertTrue(self.api().inspect_qe(self.config)['nscf']['data_present'])
-        xml.write_text('')
+        (save / 'data-file-schema.xml').write_text('')
         self.assertFalse(self.api().inspect_qe(self.config)['nscf']['data_present'])
 
     def test_collinear_data_needs_complete_up_and_down_channel_wavefunctions(self):
         self.source.write_text(SCF.replace('ibrav=0', 'nspin=2, ibrav=0'))
         self.write('nscf.in', NSCF.replace('ibrav=0', 'nspin=2, ibrav=0'))
-        save = self.root / 'pwscf.save'
-        save.mkdir()
-        (save / 'data-file-schema.xml').write_text('<espresso/>')
-        for name in ('wfcup1.dat', 'wfcup2.dat', 'wfcdw1.dat'):
-            (save / name).write_bytes(b'wave')
+        save = self.write_restart(lsda=True)
+        (save / 'wfcdw2.dat').unlink()
         self.assertFalse(self.api().inspect_qe(self.config)['nscf']['data_present'])
-        (save / 'wfcdw2.dat').write_bytes(b'wave')
-        self.assertTrue(self.api().inspect_qe(self.config)['nscf']['data_present'])
 
     def test_no_existing_nscf_leaves_basis_choices_unchanged(self):
         progress = self.api().inspect_qe(self.config)

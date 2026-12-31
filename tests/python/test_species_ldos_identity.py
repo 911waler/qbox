@@ -10,7 +10,7 @@ from qbox.io.species_validation import validate_species
 
 
 class LDOSIdentityTests(unittest.TestCase):
-    def test_only_inferred_filename_fallback_is_normalized(self):
+    def test_pw_default_prefix_takes_precedence_over_filename_hints(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for suffix in ('scf', 'nscf', 'SCF', 'NSCF'):
@@ -18,12 +18,11 @@ class LDOSIdentityTests(unittest.TestCase):
                 source.write_text('&CONTROL /\n')
                 with self.subTest(suffix=suffix):
                     self.assertEqual(resolve_identity(source, fallback=source.stem,
-                                                      generation_dir=root / 'LDOS')[0], 'model')
+                                                      generation_dir=root / 'LDOS')[0], 'pwscf')
                     self.assertEqual(resolve_identity(source, fallback='configured_name',
-                                                      generation_dir=root / 'LDOS')[0], 'configured_name')
-                    self.assertEqual(resolve_identity(source, fallback=source.stem,
-                                                      override=source.stem,
-                                                      generation_dir=root / 'LDOS')[0], source.stem)
+                                                      generation_dir=root / 'LDOS')[0], 'pwscf')
+                    with self.assertRaisesRegex(ValueError, "conflict"):
+                        resolve_identity(source, override=source.stem, generation_dir=root / 'LDOS')
 
     def test_reference_bare_relative_save_location(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -50,13 +49,16 @@ class LDOSIdentityTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "conflict.*outdir"):
                 resolve_identity(source, reference, generation_dir=root / "LDOS")
 
-    def test_multiple_reference_identities_require_explicit_choice(self):
+    def test_multiple_reference_identities_cannot_be_disambiguated_by_renaming(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             reference = root / "nscf.out"
             reference.write_text("./tmp/first.save/\n./tmp/second.save/\n")
             with self.assertRaisesRegex(ValueError, "conflict"):
                 resolve_identity(reference=reference)
+            with self.assertRaisesRegex(ValueError, "conflict"):
+                resolve_identity(reference=reference, override="second", generation_dir=root / "LDOS")
+            reference.write_text("./tmp/second.save/\n")
             self.assertEqual(resolve_identity(reference=reference, override="second", generation_dir=root / "LDOS"),
                              ("second", "../tmp"))
 

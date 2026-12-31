@@ -33,9 +33,11 @@ class MatdynReaderTests(unittest.TestCase):
         np.testing.assert_array_equal(modes[0, :3], [-6532.0875, -5355.4464, -4256.1144])
         self.assertEqual(modes[0, -1], 399.3716)
         for name in ('same-cif-audit.freq', 'same-cif-audit.freq.gp'):
-            segments, ticks, _ = prepare_plot(FIXTURE / name)
+            segments, ticks, notes = prepare_plot(FIXTURE / name)
             self.assertTrue(segments)
-            self.assertTrue(ticks)
+            # The archive has no independently verified SCF / force constants.
+            self.assertEqual(ticks, [])
+            self.assertTrue(any("高对称点" in note for note in notes))
         self.assertEqual(before, {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in FIXTURE.iterdir()})
 
     def test_full_width_signed_and_positive_fields_preserve_columns(self):

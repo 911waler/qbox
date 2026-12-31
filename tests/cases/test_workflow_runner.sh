@@ -3,6 +3,44 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/test_helper.sh"
 
 source_qbox
 
+# The workflow tests feed empty placeholder inputs to external commands. Model
+# their launch/receipt API here. test_band_handoff and test_scientific_handoffs
+# separately exercise the real PW records, binary headers and parent checks.
+eval "$(declare -f qbox_python | sed '1s/qbox_python/runner_test_python/')"
+qbox_python() {
+    case "$1:$2:${3:-}" in
+        -m:qbox.io.execution:stage|-m:qbox.io.execution:pair|-m:qbox.io.execution:scalar)
+            [ -f "$4" ] && { [ "$3" != pair ] || [ -f "$5" ]; } ;;
+        -m:qbox.io.pw_checkpoint:begin) [ -f "$4" ] && echo mock-token ;;
+        -m:qbox.io.pw_checkpoint:finish) [ "$8" = mock-token ] && qe_output_success "$5" ;;
+        -m:qbox.io.execution:saved) qe_output_success "$5" ;;
+        -m:qbox.io.band_sources:prepare) [ -f "$4" ] && echo bands ;;
+        -m:qbox.io.band_sources:record) [ -s BAND/bands.dat.gnu ] ;;
+        -m:qbox.io.pw_compat:*) [ "$4" = --berry ] && [ -f "$3" ] ;;
+        -m:qbox.io.pw_checkpoint:insulator) [ -f "$4" ] && [ "$7" = scf ] ;;
+        -m:qbox.io.unfold_write_input:check) [ -f unfold.in ] && [ -f "$4.bands.in" ] ;;
+        -m:qbox.io.response_inputs:describe-polar) [ -f "$4" ] && echo "Mock axis $5" ;;
+        -m:qbox.io.response_inputs:optical-bands) [ -f "$4" ] && echo 24 ;;
+        -m:qbox.io.response_inputs:check-optical) [ -f "$4" ] && [ -f "$5" ] && [ -f "$6" ] ;;
+        -m:qbox.io.optical_pair:begin) [ -f Epsilon/epsilon.in ] ;;
+        -m:qbox.io.optical_pair:record) [ -s "Epsilon/epsi_$5.dat" ] && [ -s "Epsilon/epsr_$5.dat" ] ;;
+        -m:qbox.io.projection_inputs:check) [ -f "$4" ] && [ -f "$5" ] ;;
+        -m:qbox.io.projection_inputs:review) [ -f "$4" ] && echo keep ;;
+        -m:qbox.io.projection_inputs:render) printf "&projwfc prefix='sample' /\n" ;;
+        -m:qbox.io.projection_provenance:pdos)
+            case "$4" in
+                begin) [ -s PDOS/pdos.in ] && echo pdos-token ;;
+                finish) [ "$6" = pdos-token ] && qe_output_success PDOS/pdos.out ;;
+                check) qe_output_success PDOS/pdos.out ;;
+                *) return 2 ;;
+            esac ;;
+        -m:qbox.io.ldos_provenance:begin) [ -s LDOS/ldos.in ] && echo ldos-token ;;
+        -m:qbox.io.ldos_provenance:finish)
+            [ "$5" = ldos-token ] && [ -s "LDOS/$4.pdos.ldos_boxes.dat" ] ;;
+        *) runner_test_python "$@" ;;
+    esac
+}
+
 write_stage_command() {
     local target="$1"
     cat >"$target" <<'EOF_COMMAND'
@@ -183,13 +221,14 @@ EOF_PW
 #!/usr/bin/env bash
 printf 'BANDS input <%s>\n' "${2-}"
 printf 'JOB DONE.\n'
-touch bands.dat.gnu
+mkdir -p BAND
+printf '0 0\n' >BAND/bands.dat.gnu
 EOF_BANDS
 cat >"$bin/projwfc.x" <<'EOF_PROJWFC'
 #!/usr/bin/env bash
 printf 'PROJWFC input <%s>\n' "${2-}"
 if [ "${QBOX_MOCK_FAIL_PROJWFC:-0}" = 1 ]; then exit 19; fi
-if [ "${2##*/}" = ldos.in ]; then touch sample.pdos.ldos_boxes; fi
+if [ "${2##*/}" = ldos.in ]; then printf '0 2 2 2\n' >sample.pdos.ldos_boxes; fi
 printf 'JOB DONE.\n'
 EOF_PROJWFC
     chmod +x "$bin/pw.x" "$bin/bands.x" "$bin/projwfc.x"
@@ -207,8 +246,15 @@ done
 printf 'PW input <%s>\n' "$input"
 if [ -n "${QBOX_MOCK_FAIL_INPUT:-}" ] && [ "${input##*/}" = "$QBOX_MOCK_FAIL_INPUT" ]; then exit 17; fi
 case "$PWD/${input##*/}" in
-    */Epsilon/*) mkdir -p tmp/sample.save ;;
-    */Polar/*) printf 'POLARIZATION CALCULATION\n' ;;
+    */Epsilon/*)
+        mkdir -p tmp/sample.save
+        stage=scf
+        [[ "$input" == *.nscf.in ]] && stage=nscf
+        echo "<espresso><prefix>sample</prefix><calculation>$stage</calculation><nks>1</nks></espresso>" >tmp/sample.save/data-file-schema.xml
+        echo charge >tmp/sample.save/charge-density.dat
+        echo wfc >tmp/sample.save/wfc1.dat
+        ;;
+    */Polar/*) printf 'POLARIZATION CALCULATION\n P = 0.1 (mod 1.0) C/m^2\n The polarization direction is: (1,0,0)\n' ;;
 esac
 printf 'number of electrons = 8.00\n'
 printf 'JOB DONE.\n'
@@ -217,7 +263,7 @@ EOF_OPTICAL_PW
 #!/usr/bin/env bash
 printf 'EPSILON input <%s>\n' "${2-}"
 if [ "${QBOX_MOCK_FAIL_EPSILON:-0}" = 1 ]; then exit 21; fi
-touch epsi_sample.dat epsr_sample.dat
+printf '0 0 0 0\n' | tee epsi_sample.dat >epsr_sample.dat
 printf 'JOB DONE.\n'
 EOF_EPSILON
     cp "$PROJECT_ROOT/tests/mocks/mpirun" "$bin/mpirun"
@@ -263,7 +309,7 @@ configure_epsilon_workflow_doubles() {
     qe_prompt_positive_int_default() { printf '%s\n' 2; }
     qe_prepare_epsilon_scf_input() { cp "$1" "$2"; }
     qe_prepare_epsilon_nscf_input() { cp "$1" "$2"; }
-    qe_write_epsilon_input_file() { : >"$1"; }
+    qe_write_epsilon_input_file() { echo "&inputpp prefix='$2' /" >"$1"; }
     qe_ensure_runtime_for() { return 0; }
 }
 
@@ -277,7 +323,7 @@ configure_polar_workflow_doubles() {
     qe_prompt_positive_int_default() { printf '%s\n' 2; }
     qe_prepare_polar_input() { cp "$1" "$2"; }
     qe_ensure_runtime_for() { return 0; }
-    qe_write_polarization_data() { return 0; }
+
 }
 
 configure_pdos_workflow_doubles() {
@@ -485,7 +531,7 @@ assert_band_stage_contract_error_propagates() {
     sandbox="$(new_sandbox)" || return 1
     mkdir -p "$sandbox/BAND"
     : >"$sandbox/sample.scf.in"
-    : >"$sandbox/BAND/sample.bands.in"
+    cp "$sandbox/sample.scf.in" "$sandbox/BAND/sample.bands.in"
     : >"$sandbox/BAND/bands.in"
     : >"$sandbox/BAND/bands.dat.gnu"
     (
@@ -535,7 +581,7 @@ test_band_workflow_preserves_commands_and_failure_short_circuit() {
     chmod +x "$bin/mpirun"
     mkdir -p "$sandbox/BAND"
     : >"$sandbox/sample.scf.in"
-    : >"$sandbox/BAND/sample.bands.in"
+    cp "$sandbox/sample.scf.in" "$sandbox/BAND/sample.bands.in"
     : >"$sandbox/BAND/bands.in"
     : >"$sandbox/commands.log"
     (
@@ -572,7 +618,7 @@ test_band_workflow_scf_failure_prevents_both_downstream_commands() {
     chmod +x "$bin/mpirun"
     mkdir -p "$sandbox/BAND"
     : >"$sandbox/sample.scf.in"
-    : >"$sandbox/BAND/sample.bands.in"
+    cp "$sandbox/sample.scf.in" "$sandbox/BAND/sample.bands.in"
     : >"$sandbox/BAND/bands.in"
     : >"$sandbox/commands.log"
     (
@@ -606,7 +652,7 @@ test_band_workflow_preserves_three_stage_success_summary() {
     chmod +x "$bin/mpirun"
     mkdir -p "$sandbox/BAND"
     : >"$sandbox/sample.scf.in"
-    : >"$sandbox/BAND/sample.bands.in"
+    cp "$sandbox/sample.scf.in" "$sandbox/BAND/sample.bands.in"
     : >"$sandbox/BAND/bands.in"
     : >"$sandbox/commands.log"
     (
@@ -639,7 +685,7 @@ test_band_workflow_preserves_all_skip_messages() {
     sandbox="$(new_sandbox)" || return 1
     mkdir -p "$sandbox/BAND"
     : >"$sandbox/sample.scf.in"
-    : >"$sandbox/BAND/sample.bands.in"
+    cp "$sandbox/sample.scf.in" "$sandbox/BAND/sample.bands.in"
     : >"$sandbox/BAND/bands.in"
     (
         cd "$sandbox" || exit 1
@@ -648,6 +694,8 @@ test_band_workflow_preserves_all_skip_messages() {
         qe_ask_recalculate_band_completed() { printf '%s\n' no; }
         qe_output_success_for_prefix() { return 0; }
         qe_band_pw_output_success() { return 0; }
+        printf '0 0\n' >BAND/bands.dat.gnu
+        qe_prompt_energy_reference() { echo fermi; }
         qe_bandsx_output_success() { return 0; }
         qe_embedded_plot_band() { return 0; }
         run_qe_band_calculation
@@ -669,6 +717,7 @@ test_pdos_existing_scf_no_recalculation_skips_scf() {
     : >"$sandbox/sample.scf.in"
     : >"$sandbox/sample.nscf.in"
     : >"$sandbox/PDOS/pdos.in"
+    printf 'JOB DONE.\n' >"$sandbox/PDOS/pdos.out"
     printf 'JOB DONE.\n' >"$sandbox/scf.out"
     printf 'JOB DONE.\n' >"$sandbox/nscf.out"
     (
@@ -857,6 +906,8 @@ test_epsilon_successful_stages_skip_without_recalculation() {
     sandbox="$(new_sandbox)" || return 1
     write_even_electron_ho_fixture "$sandbox/sample.scf.in"
     mkdir -p "$sandbox/Epsilon"
+    cp "$sandbox/sample.scf.in" "$sandbox/Epsilon/sample.epsilon.scf.in"
+    touch "$sandbox/Epsilon/"{sample.epsilon.nscf.in,epsilon.in}
     (
         cd "$sandbox" || exit 1
         export QBOX_TEST_RECALC=no
@@ -890,12 +941,12 @@ test_polar_preserves_axis_order_headings_commands_and_summary() {
     assert_file_equals <(printf 'mpirun <-np> <2> <pw.x> <-in> <sample.scf.in>\nmpirun <-np> <2> <pw.x> <-in> <sample.polar-x.nscf.in>\nmpirun <-np> <2> <pw.x> <-in> <sample.polar-y.nscf.in>\nmpirun <-np> <2> <pw.x> <-in> <sample.polar-z.nscf.in>\n') "$sandbox/commands.log" \
         'polar stages did not preserve SCF, x, y, z order' || return 1
     assert_contains "$output" ' 2) cd Polar && mpirun -np 2 pw.x -in sample.polar-x.nscf.in 2>&1 | tee polar-x.out' || return 1
-    assert_contains "$output" ' x 方向极化是否计算成功：成功' || return 1
-    assert_contains "$output" ' y 方向极化是否计算成功：成功' || return 1
-    assert_contains "$output" ' z 方向极化是否计算成功：成功' || return 1
-    assert_contains "$output" ' x 方向：' || return 1
-    assert_contains "$output" ' y 方向：' || return 1
-    assert_contains "$output" ' z 方向：'
+    assert_contains "$output" ' gdir=1 极化是否计算成功：成功' || return 1
+    assert_contains "$output" ' gdir=2 极化是否计算成功：成功' || return 1
+    assert_contains "$output" ' gdir=3 极化是否计算成功：成功' || return 1
+    assert_contains "$output" ' gdir=1（polar-x.out）' || return 1
+    assert_contains "$output" ' gdir=2（polar-y.out）' || return 1
+    assert_contains "$output" ' gdir=3（polar-z.out）'
 }
 
 test_polar_axis_failure_keeps_other_axes_and_fails_result() {
@@ -914,9 +965,9 @@ test_polar_axis_failure_keeps_other_axes_and_fails_result() {
     ) >"$sandbox/output"
     [ "$?" -ne 0 ] || return 1
     output="$(cat "$sandbox/output")"
-    assert_contains "$output" ' x 方向极化是否计算成功：成功' || return 1
-    assert_contains "$output" ' y 方向极化是否计算成功：失败' || return 1
-    assert_contains "$output" ' z 方向极化是否计算成功：成功' || return 1
+    assert_contains "$output" ' gdir=1 极化是否计算成功：成功' || return 1
+    assert_contains "$output" ' gdir=2 极化是否计算成功：失败' || return 1
+    assert_contains "$output" ' gdir=3 极化是否计算成功：成功' || return 1
     assert_file_equals <(printf 'mpirun <-np> <2> <pw.x> <-in> <sample.scf.in>\nmpirun <-np> <2> <pw.x> <-in> <sample.polar-x.nscf.in>\nmpirun <-np> <2> <pw.x> <-in> <sample.polar-y.nscf.in>\nmpirun <-np> <2> <pw.x> <-in> <sample.polar-z.nscf.in>\n') "$sandbox/commands.log" \
         'polar axis failure changed execution of the other axes'
 }
@@ -1046,6 +1097,7 @@ test_ldos_runner_contract_error_stops_every_downstream_stage() {
         : >"$sandbox/sample.scf.in"
         : >"$sandbox/sample.nscf.in"
         : >"$sandbox/LDOS/ldos.in"
+        printf 'FFT dimensions: ( 12, 12, 12 )\n' >"$sandbox/nscf.out"
         : >"$sandbox/stages.log"
         (
             cd "$sandbox" || exit 1
@@ -1097,7 +1149,7 @@ test_pdos_batch_stage_executes_real_runner_path() {
     assert_contains "$(cat "$sandbox/scf.out")" 'JOB DONE.'
 }
 
-test_completed_ldos_missing_input_preserves_results_and_plotting() {
+test_completed_ldos_missing_input_protects_unverified_results() {
     local sandbox bin rc output
     sandbox="$(new_sandbox)" || return 1
     bin="$sandbox/bin"
@@ -1105,6 +1157,9 @@ test_completed_ldos_missing_input_preserves_results_and_plotting() {
     cp "$PROJECT_ROOT/tests/mocks/mpirun" "$bin/mpirun"
     chmod +x "$bin/mpirun"
     mkdir -p "$sandbox/LDOS" "$sandbox/tmp/sample.save"
+    echo '<espresso><prefix>sample</prefix><calculation>nscf</calculation><nks>1</nks></espresso>' >"$sandbox/tmp/sample.save/data-file-schema.xml"
+    echo charge >"$sandbox/tmp/sample.save/charge-density.dat"
+    echo wfc >"$sandbox/tmp/sample.save/wfc1.dat"
     write_even_electron_ho_fixture "$sandbox/sample.scf.in"
     cp "$sandbox/sample.scf.in" "$sandbox/sample.nscf.in"
     printf 'JOB DONE.\n' >"$sandbox/scf.out"
@@ -1137,21 +1192,17 @@ EOF_NS_OUTPUT
             printf '%s\n' "$1" >"$sandbox/plotted-data"
             touch LDOS/sample.pdos.ldos_boxes_fermi.png
         }
-        qe_ldos_output_success sample || exit 1
+        if qe_ldos_output_success sample; then exit 0; fi
         run_qe_ldos_calculation <<<0
     ) >"$sandbox/output" 2>&1
     rc=$?
     assert_file_equals /dev/null "$sandbox/commands.log" \
         'completed LDOS rebuilt a missing input and unexpectedly ran projwfc.x' || return 1
-    assert_eq 0 "$rc" 'completed LDOS could not reuse its results without ldos.in' || return 1
-    assert_file_equals /dev/null "$sandbox/events.log" \
-        'completed LDOS requested runtime setup, resources or MPI input' || return 1
-    [ ! -e "$sandbox/LDOS/ldos.in" ] || fail 'completed LDOS unnecessarily regenerated ldos.in' || return 1
+    [ "$rc" -ne 0 ] || { fail 'LDOS reused an unbound result after losing ldos.in'; return 1; }
+    assert_file_equals <(printf 'environment\n') "$sandbox/events.log" || return 1
+    [ ! -e "$sandbox/LDOS/ldos.in" ] || return 1
     assert_file_equals <(printf 'saved LDOS data\n') "$sandbox/LDOS/sample.pdos.ldos_boxes.dat" || return 1
-    assert_file_equals <(printf 'LDOS/sample.pdos.ldos_boxes.dat\n') "$sandbox/plotted-data" || return 1
-    output="$(cat "$sandbox/output")"
-    assert_contains "$output" ' 跳过 projwfc.x LDOS 计算：已有成功的 LDOS 输出。' || return 1
-    assert_contains "$output" ' plot-ldos 是否绘图成功：成功'
+    [ ! -e "$sandbox/plotted-data" ] || fail 'unbound LDOS was plotted'
 }
 
 configure_workflow_startup_case() {
@@ -1165,6 +1216,7 @@ configure_workflow_startup_case() {
         "$sandbox/PDOS/pdos.in" "$sandbox/LDOS/ldos.in" \
         "$sandbox/UNFOLD/sample.scf.in" "$sandbox/UNFOLD/sample.bands.in" "$sandbox/UNFOLD/unfold.in"
     printf 'sample\n' >"$sandbox/UNFOLD/unfold.prefix"
+    cp "$sandbox/sample.scf.in" "$sandbox/BAND/sample.bands.in"
     export PATH="$sandbox/bin:$PATH" QBOX_MOCK_COMMAND_LOG="$sandbox/commands.log"
     export QBOX_TEST_RECALC=no QBOX_MOCK_FAIL_INPUT=sample.scf.in
     : >"$sandbox/commands.log"
@@ -1177,7 +1229,13 @@ configure_workflow_startup_case() {
             export QBOX_MOCK_FAIL_INPUT=sample.epsilon.scf.in
             ;;
         polar) configure_polar_workflow_doubles ;;
+        unfold)
+            qe_unfold_validate_nc_pseudos() { return 0; }
+            qe_unfold_validate_pw_pair() { return 0; }
+            ;;
         effective_mass)
+            cp "$sandbox/sample.scf.in" "$sandbox/EM/sample.scf.in"
+            cp "$sandbox/sample.scf.in" "$sandbox/EM/sample.bands.in"
             qe_detect_prefix_for_em() { printf '%s\n' sample; }
             qe_prepare_em_source_inputs() { return 0; }
             qe_prepare_em_inputs() { return 0; }
@@ -1263,8 +1321,11 @@ assert_completed_workflow_skips_runtime_and_resources() {
     (
         configure_workflow_startup_case "$workflow" "$sandbox"
         cd "$sandbox" || exit 1
-        touch PDOS/ATOM_PDOS/raw-pdos PDOS/ATOM_PDOS/sample_tot.dat \
-            LDOS/sample.pdos.ldos_boxes.dat
+        touch PDOS/ATOM_PDOS/raw-pdos PDOS/ATOM_PDOS/sample_tot.dat
+        cp sample.scf.in Epsilon/sample.epsilon.scf.in
+        touch Epsilon/{sample.epsilon.nscf.in,epsilon.in} Polar/sample.polar-{x,y,z}.nscf.in
+        printf 'JOB DONE.\n' | tee scf.out PDOS/pdos.out >/dev/null
+        printf '0 2 2 2\n' >LDOS/sample.pdos.ldos_boxes.dat
         qe_output_success_for_prefix() { return 0; }
         qe_band_pw_output_success() { return 0; }
         qe_bandsx_output_success() { return 0; }
@@ -1274,6 +1335,12 @@ assert_completed_workflow_skips_runtime_and_resources() {
         qe_epsilon_nscf_success() { return 0; }
         qe_epsilon_output_success() { return 0; }
         qe_polar_output_success() { return 0; }
+        for axis in x y z; do
+            printf ' P = 0.0 (mod 1.0) C/m^2\n The polarization direction is: (1,0,0)\n' >"Polar/polar-$axis.out"
+        done
+        printf '0 0\n' >BAND/bands.dat.gnu
+        qe_prompt_energy_reference() { echo fermi; }
+        qe_embedded_plot_band() { return 0; }
         "run_qe_${workflow}_calculation"
     ) >"$sandbox/output" 2>&1 || {
         cat "$sandbox/output" >&2
@@ -1310,7 +1377,7 @@ run_test 'PDOS NSCF failure prevents projwfc and postprocessing' test_pdos_nscf_
 run_test 'PDOS success preserves clean sum plot order commands and summary' test_pdos_success_preserves_clean_sum_plot_order_commands_and_summary
 run_test 'LDOS NSCF failure prevents projwfc finalize and plot' test_ldos_nscf_failure_prevents_projwfc_finalize_and_plot
 run_test 'LDOS success preserves commands finalize plot and summary' test_ldos_success_preserves_commands_finalize_plot_and_summary
-run_test 'completed LDOS missing input preserves results and plotting' test_completed_ldos_missing_input_preserves_results_and_plotting
+run_test 'missing LDOS input protects unverified results from reuse' test_completed_ldos_missing_input_protects_unverified_results
 run_test 'epsilon preserves success order commands and summary' test_epsilon_preserves_success_order_commands_and_summary
 run_test 'epsilon SCF failure prevents NSCF and epsilon.x' test_epsilon_scf_failure_prevents_nscf_and_epsilon
 run_test 'epsilon successful stages skip without recalculation' test_epsilon_successful_stages_skip_without_recalculation

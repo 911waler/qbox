@@ -7,85 +7,30 @@ For dimension 2, ``periodic_axis`` names the nonperiodic axis (1-based); for
 dimension 1 it names the periodic axis.  No function starts a calculation.
 """
 from dataclasses import dataclass, replace
-import json
+from decimal import Decimal, DecimalException
 import math
 import os
 from pathlib import Path
 import re
 import tempfile
 
+from .lattice_math import determinant as _det, dot, fractional as _fractional
+from .phonon_dfpt import check_saved_model, check_scf_model, scf_pseudo_dir
+from .phonon_vdw import D3_Q_NOTE, hessian_name, uses_d3
+from .qe_arrays import assignments, scalar_key
+from .qe_lattice import BOHR_ANGSTROM, alat_angstrom, build_cell
+from .qe_values import NUMBER as _NUMBER, namelist_scalar, integer as _integer, mask, number as _number
 
-_NUMBER = re.compile(r'^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eEdD][+-]?\d+)?$')
-_ASSIGN = re.compile(r'\b([a-zA-Z][a-zA-Z0-9_]*(?:\s*\([^()\n]*\))?)\s*=')
+
 _CARDS = {'ATOMIC_SPECIES', 'ATOMIC_POSITIONS', 'CELL_PARAMETERS', 'K_POINTS',
           'HUBBARD', 'OCCUPATIONS', 'CONSTRAINTS', 'ATOMIC_FORCES', 'SOLVENTS',
           'ADDITIONAL_K_POINTS'}
 _ASR = {'no', 'simple', 'crystal', 'one-dim', 'zero-dim', 'all'}
-
-
-def _number(value, name):
-    if isinstance(value, bool) or not _NUMBER.fullmatch(str(value).strip()):
-        raise ValueError(f'{name} 必须是有限数值，不能是表达式')
-    result = float(str(value).replace('D', 'e').replace('d', 'e'))
-    if not math.isfinite(result):
-        raise ValueError(f'{name} 必须是有限数值')
-    return result
-
-
-def _integer(value, name, minimum=1):
-    if isinstance(value, bool) or not re.fullmatch(r'[+-]?\d+', str(value)):
-        raise ValueError(f'{name} 必须是大于等于 {minimum} 的整数')
-    result = int(value)
-    if result < minimum:
-        raise ValueError(f'{name} 必须是大于等于 {minimum} 的整数')
-    return result
+Q2R_MAX_FILES = 1024
 
 
 def _mask(text, strings=False):
-    """Preserve character positions while hiding comments and optionally strings."""
-    chars, quote, index = list(text), None, 0
-    while index < len(text):
-        char = text[index]
-        if quote:
-            if strings and char != '\n':
-                chars[index] = ' '
-            if char == quote:
-                if index + 1 < len(text) and text[index + 1] == quote:
-                    index += 1
-                    if strings:
-                        chars[index] = ' '
-                else:
-                    quote = None
-        elif char in "'\"":
-            quote = char
-            if strings:
-                chars[index] = ' '
-        elif char == '!':
-            while index < len(text) and text[index] != '\n':
-                chars[index] = ' '
-                index += 1
-            continue
-        index += 1
-    if quote:
-        raise ValueError('SCF 输入中引号未闭合')
-    return ''.join(chars)
-
-
-def _decode(raw, name):
-    raw = raw.strip().rstrip(',').strip()
-    if not raw:
-        raise ValueError(f'SCF 中 {name} 缺少数值')
-    if raw[0] in "'\"" and raw[-1] == raw[0]:
-        return raw[1:-1].replace(raw[0] * 2, raw[0])
-    if raw.lower() in ('.true.', '.t.'):
-        return True
-    if raw.lower() in ('.false.', '.f.'):
-        return False
-    if re.fullmatch(r'[+-]?\d+', raw):
-        return int(raw)
-    if _NUMBER.fullmatch(raw):
-        return _number(raw, name)
-    raise ValueError(f'SCF 中 {name} 的值无效：{raw}')
+    return mask(text, strings=strings)
 
 
 def _parse(text):
@@ -100,14 +45,13 @@ def _parse(text):
         close, end = body + ending.start(), body + ending.end()
         if name in sections:
             raise ValueError(f'SCF 中重复的 &{name.upper()}')
-        assignments = list(_ASSIGN.finditer(masked, body, close))
         values = {}
-        for index, assignment in enumerate(assignments):
-            key = re.sub(r'\s+', '', assignment.group(1)).lower()
-            limit = assignments[index + 1].start() if index + 1 < len(assignments) else close
+        for key, start, limit, value in assignments(name, masked, clean, body, close):
             if key in values:
                 raise ValueError(f'SCF 中重复的 {name}.{key}')
-            values[key] = _decode(clean[assignment.end():limit], key)
+            if value is None:
+                value = namelist_scalar(clean[start:limit].strip().rstrip(',').strip(), key)
+            values[key] = value
         sections[name] = values
         outside[begin:end] = ['\n' if c == '\n' else ' ' for c in clean[begin:end]]
         cursor = end
@@ -126,19 +70,6 @@ def _parse(text):
         elif current:
             cards[current][1].append(line)
     return sections, cards
-
-
-def _det(cell):
-    a, b, c = cell
-    return (a[0] * (b[1] * c[2] - b[2] * c[1])
-            - a[1] * (b[0] * c[2] - b[2] * c[0])
-            + a[2] * (b[0] * c[1] - b[1] * c[0]))
-
-
-def _fractional(position, cell):
-    determinant = _det(cell)
-    return tuple(_det([position if row == axis else cell[row] for row in range(3)]) / determinant
-                 for axis in range(3))
 
 
 @dataclass(frozen=True)
@@ -163,7 +94,26 @@ class SCFInput:
     cards: dict
 
     def get(self, section, key, default=None):
-        return self.namelists.get(section.lower(), {}).get(re.sub(r'\s+', '', key).lower(), default)
+        section = section.lower()
+        key = scalar_key(section, re.sub(r'\s+', '', key).lower())
+        return self.namelists.get(section, {}).get(key, default)
+
+    @property
+    def use_xml(self):
+        return (self.get('system', 'nspin', 1) == 4 or self.get('system', 'noncolin', False)
+                or self.get('system', 'lspinorb', False))
+
+    @property
+    def dispersion_xml(self):
+        # do_q2r writes adjacent I4 atom indices and 6F11.7 celldm values.
+        # matdyn uses list-directed reads, so each needs a leading blank.
+        if self.use_xml or self.nat > 999:
+            return True
+        system = self.namelists['system']
+        a = alat_angstrom(system, self.cell)
+        dimensions = (a / BOHR_ANGSTROM, system.get('celldm(2)', 0), system.get('celldm(3)', 0),
+                      system.get('b', 0) / a, system.get('c', 0) / a)
+        return round(max(dimensions), 7) >= 100
 
     @property
     def file_prefix(self):
@@ -172,8 +122,6 @@ class SCFInput:
 
 def load_scf(path):
     """Read and validate source once; errors are actionable Chinese messages."""
-    from .qe_lattice import build_cell
-
     source = Path(path).expanduser().resolve()
     if not source.is_file():
         raise ValueError(f'SCF 输入文件不存在：{source}')
@@ -220,21 +168,17 @@ def load_scf(path):
         cell = tuple(tuple(row) for row in build_cell(namelists, cell_rows, cell_card[0] if cell_card else None))
     except (ValueError, TypeError, KeyError) as exc:
         raise ValueError(f'SCF 晶格无效：{exc}') from exc
-    if not math.isfinite(_det(cell)) or abs(_det(cell)) < 1e-10:
+    determinant = _det(cell)
+    if not math.isfinite(determinant) or abs(determinant) < 1e-10:
         raise ValueError('SCF 晶格矩阵奇异，无法解析坐标')
     unit, rows = cards['ATOMIC_POSITIONS']
     if unit not in ('crystal', 'angstrom', 'bohr', 'alat', ''):
         raise ValueError(f'不支持 ATOMIC_POSITIONS 单位 {unit}')
     scale = 1.0
     if unit == 'bohr':
-        scale = .529177210903
+        scale = BOHR_ANGSTROM
     elif unit in ('alat', ''):
-        if 'celldm(1)' in system:
-            scale = _number(system['celldm(1)'], 'celldm(1)') * .529177210903
-        elif 'a' in system:
-            scale = _number(system['a'], 'A')
-        else:
-            raise ValueError('ATOMIC_POSITIONS alat 需要 celldm(1) 或 A')
+        scale = alat_angstrom(system, cell)
     atoms, flags = [], []
     labels = {item.label for item in species}
     for line in rows:
@@ -267,7 +211,7 @@ class PhononSettings:
     epsil: bool | None = None
     loto_disable: bool = False
     loto_2d: bool | None = None
-    q_direction: tuple = (1., 0., 0.)
+    q_direction: tuple | None = None
     huang: bool = True
     selected_atoms: tuple = ()
     periodic_axis: int | None = None
@@ -279,69 +223,134 @@ class PhononSettings:
     dek: float | None = None
 
 
-def _lda(functional):
-    value = ' '.join(str(functional).upper().split())
-    return value in {'LDA', 'PZ', 'PW', 'SLA PZ NOGX NOGC', 'SLA PW NOGX NOGC'}
-
-
 def _validate_raman(scf):
-    if scf.get('system', 'noncolin', False) or scf.get('system', 'lspinorb', False):
+    from .upf_header import pseudo_kind, read_header, xc_family
+
+    if scf.use_xml:
         raise ValueError('Raman 暂不支持 SOC 或非共线自旋')
     if scf.get('system', 'nspin', 1) != 1:
         raise ValueError('Raman 要求 nspin=1')
     if ('HUBBARD' in scf.cards or scf.get('system', 'lda_plus_u', False)
             or any(key.startswith('hubbard_') for key in scf.namelists['system'])):
         raise ValueError('Raman 暂不支持 Hubbard / DFT+U')
-    dft = scf.get('system', 'input_dft')
-    if dft is not None and not _lda(dft):
+    dft = scf.get('system', 'input_dft', 'none')
+    if dft != 'none' and xc_family(dft) not in ('PZ', 'PW'):
         raise ValueError('Raman 要求 LDA 泛函；PBE/GGA 等不受支持')
-    default_pseudo = os.environ.get('ESPRESSO_PSEUDO', str(Path.home() / 'espresso' / 'pseudo'))
-    pseudo_dir = Path(scf.get('control', 'pseudo_dir', default_pseudo)).expanduser()
-    if not pseudo_dir.is_absolute():
-        pseudo_dir = scf.source.parent / pseudo_dir
+    pseudo_dir = scf_pseudo_dir(scf)
     for species in scf.species:
         pp = pseudo_dir / species.pseudo
         try:
-            content = pp.read_text(errors='replace')
+            attrs = read_header(pp)
         except OSError as exc:
             raise ValueError(f'Raman 兼容性未知：无法核实赝势 {pp}；请提供可读取的 NC/LDA UPF') from exc
-        match = re.search(r'<PP_HEADER\b([^>]+)>', content, re.I | re.S)
-        attrs = dict((key.lower(), value) for key, _, value in
-                     re.findall(r'([A-Za-z_]+)\s*=\s*([\'\"])(.*?)\2', match.group(1) if match else '', re.S))
-        if not attrs.get('pseudo_type') or not attrs.get('functional'):
+        kind = pseudo_kind(attrs)
+        if not kind or not attrs.get('functional'):
             raise ValueError(f'Raman 兼容性未知：{pp.name} 的 UPF header 未明确给出 NC/LDA 信息')
-        if (attrs['pseudo_type'].upper() != 'NC'
-                or attrs.get('is_paw', '').lower() in ('true', 't', '.true.')
-                or attrs.get('is_ultrasoft', '').lower() in ('true', 't', '.true.')):
+        if kind != 'NC':
             raise ValueError(f'Raman 要求 NC 赝势：{pp.name} 不是已确认的 NC')
-        if not _lda(attrs['functional']):
+        if xc_family(attrs['functional']) not in ('PZ', 'PW'):
             raise ValueError(f'Raman 要求 LDA 赝势：{pp.name} 的 functional={attrs["functional"]}')
 
 
-def _check_axis(scf, dimension, axis):
-    row = scf.cell[axis - 1]
-    length = math.sqrt(sum(value * value for value in row))
-    if any(abs(row[index]) > 1e-7 * length for index in range(3) if index != axis - 1):
-        raise ValueError('低维 ASR 要求所选晶格轴与对应笛卡尔 Cartesian 轴平行')
-    if any(abs(scf.cell[index][axis - 1]) > 1e-7 * length for index in range(3) if index != axis - 1):
-        raise ValueError('低维晶格的所选轴必须与其他晶格方向垂直')
-    if dimension == 2:
-        coords = sorted(position[axis - 1] % 1 for _, position in scf.atoms)
-        gaps = [b - a for a, b in zip(coords, coords[1:])] + [coords[0] + 1 - coords[-1]]
-        thickness = (1 - max(gaps)) * length
-        if thickness * 2 >= length - 1e-8:
-            raise ValueError('二维几何检查未通过：非周期轴上的真空不足，不能确认孤立薄层')
+def check_axis_geometry(scf, dimension, axis, *, one_dim_asr):
+    """Compare angles, independent of the relative lattice-vector lengths."""
+    cutoff = str(scf.get('system', 'assume_isolated', '')).rstrip() == '2D'
+    # Coul_cut_2D.f90 uses lz = at(3,3)*alat/2 as a positive length.
+    if cutoff and (dimension != 2 or axis != 3 or scf.cell[2][2] <= 0):
+        raise ValueError("SCF 使用 assume_isolated='2D' 时，声子路径须在 xy 平面，第 3 轴须沿正 z 方向。")
+    if dimension not in (1, 2):
+        return
+    cartesian = cutoff or (dimension == 1 and one_dim_asr)
+    i = axis - 1
+    lengths = [math.hypot(*row) for row in scf.cell]
+    unit = [tuple(x / norm for x in row) for row, norm in zip(scf.cell, lengths)]
+    tolerance = 1e-8
+    if cartesian and math.hypot(*(x for j, x in enumerate(unit[i]) if j != i)) > tolerance:
+        raise ValueError('one-dim 旋转修正或二维截断要求所选晶格轴与对应笛卡尔 Cartesian 轴平行')
+    if any(abs(dot(unit[i], row)) > tolerance for j, row in enumerate(unit) if i != j):
+        raise ValueError('低维晶格的所选轴必须与其他晶格方向垂直 (orthogonal)')
+
+
+def _check_vacuum(scf, axis):
+    coords = sorted(position[axis - 1] % 1 for _, position in scf.atoms)
+    # In fractional units the slab occupies 1 - largest circular gap.
+    if max(b - a for a, b in zip(coords, coords[1:] + [coords[0] + 1])) <= .5:
+        raise ValueError('二维几何检查未通过：非周期轴上的真空不足，不能确认孤立薄层')
+
+
+_GAMMA_ONLY = ('ph.x 不能读取 K_POINTS gamma 的保存数据。请改用适合体系的显式 k 网格，'
+               '仅采样 Γ 时可用 K_POINTS automatic 和下一行 1 1 1 0 0 0，再重新运行 SCF。')
+LOTO_2D_NOTE = ('loto_2d 开启时 dynmat.x 不使用 Γ 点接近方向。'
+                '请用二维色散，在不同面内方向取趋近 Γ 的有限 q 点比较频率。')
+
+
+def check_ph_kpoints(scf):
+    # Modules/read_cards.f90 defaults to gamma if the entire card is absent.
+    # Geometry-only consumers (Shermo and independent replotting) need no PW data.
+    card = scf.cards.get('K_POINTS')
+    if card is None or re.search(r'\bgamma\b', card[0], re.I):
+        raise ValueError(('缺少 K_POINTS，QE 默认使用 gamma。' if card is None else '') + _GAMMA_ONLY)
+
+
+def check_ph_saved_basis(root, save_dir=None, scf=None):
+    # pw_restart_new.f90 reads the output basis. Coordinates alone cannot
+    # distinguish the gamma trick from a complex-valued explicit 1×1×1 mesh.
+    flag = root.findtext('{*}output/{*}basis_set/{*}gamma_only', '').strip().lower()
+    if flag in ('true', 't', '.true.', '1'):
+        raise ValueError(_GAMMA_ONLY)
+    if flag not in ('false', 'f', '.false.', '0'):
+        raise ValueError('SCF 保存数据缺少有效的 output/basis_set/gamma_only，无法确认可供 ph.x 读取。')
+    check_saved_model(root, save_dir, scf)
+
+
+def _inactive_axes(dimension, axis):
+    return tuple(i for i in range(3) if dimension == 0 or
+                 (dimension == 2 and i == axis - 1) or (dimension == 1 and i != axis - 1))
+
+
+def _q_grid(values, dimension, axis, infer_axis):
+    inactive = _inactive_axes(dimension, axis)
+    if values is None:
+        return tuple(1 if i in inactive else 4 for i in range(3))
+    grid = tuple(_integer(value, 'q 网格') for value in values)
+    if len(grid) != 3:
+        raise ValueError('q 网格必须有三个正整数')
+    if any(grid[i] != 1 for i in inactive):
+        raise ValueError('非周期方向的 q 网格必须为 1')
+    if infer_axis and dimension == 1 and axis != 3 and grid[axis - 1] < 2:
+        raise ValueError(f'一维色散的周期轴 nq{axis} 至少需要 2 个点。'
+                         '1×1×1 无法辨认周期轴，QE 的 one-dim 会按 z 轴修正。')
+    return grid
+
+
+def q_direction(values):
+    """Normalize a direction before converting small Fortran literals to float."""
+    fields = [str(value).strip() for value in values]
+    if len(fields) != 3 or not all(_NUMBER.fullmatch(field) for field in fields):
+        raise ValueError('LO-TO 方向必须是三个有限实数；全零表示不加 Gamma 非解析项')
+    # rigid.f90:nonanal is scale invariant except for its q·εq < 1e-8 cutoff.
+    try:
+        parts = [Decimal(field.lower().replace('d', 'e')) for field in fields]
+        scale = max(v.copy_abs() for v in parts)
+        return tuple(float(v / scale) for v in parts) if scale else (0., 0., 0.)
+    except DecimalException as exc:
+        raise ValueError('LO-TO 方向的数值超出可解析范围。') from exc
 
 
 def resolve_settings(scf, settings):
     """Fill physical defaults and reject incompatible settings before writing."""
+    check_ph_kpoints(scf)
+    check_scf_model(scf)
     system = 'adsorbate' if settings.system == 'surface' else settings.system
     if system not in ('adsorbate', 'gas', 'nonpolar', 'polar'):
         raise ValueError('未知声子体系类型')
     if settings.task not in ('frequency', 'dispersion', 'ir', 'raman', 'combined'):
         raise ValueError('未知声子计算目标')
     dispersion = settings.task == 'dispersion'
-    cutoff = str(scf.get('system', 'assume_isolated', '')).lower() == '2d'
+    isolated = str(scf.get('system', 'assume_isolated', '')).rstrip()
+    cutoff = isolated == '2D'
+    if isolated.lower() == '2d' and not cutoff:
+        raise ValueError("QE 7.5 区分大小写，请在 SCF 中使用 assume_isolated='2D'。")
     dimension = settings.dimension
     if dimension is None:
         dimension = 0 if system == 'gas' else (2 if cutoff else 3)
@@ -356,30 +365,29 @@ def resolve_settings(scf, settings):
         axis = 3 if axis is None else _integer(axis, '周期/非周期轴')
         if axis not in (1, 2, 3):
             raise ValueError('周期/非周期轴必须是 1、2 或 3')
-        _check_axis(scf, dimension, axis)
     elif axis is not None:
         raise ValueError('只有一维或二维体系才应设置周期/非周期轴')
-    grid = tuple(_integer(value, 'q 网格') for value in (settings.q_grid if settings.q_grid is not None else (4, 4, 4)))
-    if len(grid) != 3:
-        raise ValueError('q 网格必须有三个正整数')
-    inactive = [i for i in range(3) if (dimension == 0 or
-                (dimension == 2 and i == axis - 1) or (dimension == 1 and i != axis - 1))]
-    if settings.q_grid is None:
-        grid = tuple(1 if i in inactive else value for i, value in enumerate(grid))
-    if any(grid[i] != 1 for i in inactive):
-        raise ValueError('非周期方向的 q 网格必须为 1')
     if _number(settings.tr2_ph, 'tr2_ph') <= 0:
         raise ValueError('tr2_ph 必须是正数')
     asr = settings.asr or ('no' if system == 'adsorbate' else
                            {0: 'zero-dim', 1: 'one-dim', 2: 'crystal', 3: 'crystal'}[dimension])
     if asr not in _ASR or settings.zasr not in _ASR - {'all'}:
         raise ValueError('ASR/zasr 选项无效；zasr 修正 Born 有效电荷，不能设置为 all')
+    infer_axis = dispersion and 'one-dim' in (asr, settings.zasr)
+    check_axis_geometry(scf, dimension, axis, one_dim_asr=asr == 'one-dim' or infer_axis)
+    if dimension == 2:
+        _check_vacuum(scf, axis)
+    grid = _q_grid(settings.q_grid, dimension, axis, infer_axis)
+    # q_points writes (3I4), then q2r reads three list-directed integers.
+    # Four digits in the second or third field would merge adjacent values.
+    if dispersion and (grid[0] > 1024 or max(grid[1:]) > 999):
+        raise ValueError('QE 7.5 q2r.x 要求 nq1 ≤ 1024，dyn0 的 3I4 分隔要求 nq2、nq3 ≤ 999。')
     if asr == 'all' and not dispersion:
         raise ValueError("asr='all' 仅适用于 matdyn 色散插值")
     if system == 'adsorbate' and asr != 'no':
         raise ValueError('局部冻结吸附分子只能使用 asr=no，不能施加整体分子 ASR')
-    if asr == 'one-dim' and dimension != 1:
-        raise ValueError('one-dim ASR 需要明确的一维周期轴')
+    if dimension != 1 and (asr == 'one-dim' or (dispersion and settings.zasr == 'one-dim')):
+        raise ValueError('one-dim ASR/zasr 需要明确的一维周期轴')
     if asr == 'zero-dim' and dimension != 0:
         raise ValueError('zero-dim ASR 只适用于孤立的完整气相分子')
     insulating = str(scf.get('system', 'occupations', 'fixed')).lower() == 'fixed'
@@ -392,31 +400,43 @@ def resolve_settings(scf, settings):
         raise ValueError('loto_disable 和 loto_2d 不能同时启用')
     if loto_2d and (dimension != 2 or not cutoff or axis != 3):
         raise ValueError("loto_2d 需要二维 z 真空方向及原 SCF assume_isolated='2D'")
-    direction = tuple(_number(value, 'LO-TO 方向') for value in settings.q_direction)
-    if len(direction) != 3:
-        raise ValueError('LO-TO 方向必须是三个数；全零表示不加 Gamma 非解析项')
-    if loto_2d and abs(direction[2]) > 1e-12 and not dispersion:
-        raise ValueError('二维 LO-TO 的 Gamma 接近方向必须位于 xy 平面')
     for name in ('trans', 'loto_disable', 'huang'):
         if type(getattr(settings, name)) is not bool:
             raise ValueError(f'{name} 必须是布尔值')
     for name in ('epsil', 'lraman', 'zeu'):
         if getattr(settings, name) is not None and type(getattr(settings, name)) is not bool:
             raise ValueError(f'{name} 必须是布尔值或自动')
-    lraman = settings.lraman if settings.lraman is not None else settings.task in ('raman', 'combined')
+    if not settings.trans:
+        raise ValueError('本任务需要 trans=.true. 才能生成声子动力学矩阵')
+    needs_ir = settings.task in ('ir', 'combined')
+    needs_raman = settings.task in ('raman', 'combined')
+    lraman = settings.lraman if settings.lraman is not None else needs_raman
     if dispersion and settings.epsil is not None:
         raise ValueError('ldisp 色散模式的 epsil 由 QE 自动决定，不能手动覆盖')
     epsil = settings.epsil if settings.epsil is not None else (
-        system == 'polar' or settings.task in ('ir', 'combined') or settings.zeu is True or lraman)
+        system == 'polar' or needs_ir or settings.zeu is True or lraman)
     # Match QE's automatic effective-charge response when epsil and trans are on.
     # Keep an explicit False through rendering: omission would re-enable zeu.
-    zeu = settings.zeu if settings.zeu is not None else bool(epsil and settings.trans and not dispersion)
-    if (zeu or lraman) and not (epsil and settings.trans):
-        raise ValueError('IR/Raman 需要 trans=.true. 和 epsil=.true.')
+    zeu = settings.zeu if settings.zeu is not None else bool(epsil and not dispersion)
+    if needs_ir and not zeu:
+        raise ValueError('IR 目标必须启用 epsil 和 Born 有效电荷 zeu')
+    if needs_raman and not lraman:
+        raise ValueError('Raman 目标必须启用 lraman 计算拉曼张量')
+    if (zeu or lraman) and not epsil:
+        raise ValueError('IR/Raman 需要 epsil=.true.')
     if dispersion and (zeu or lraman):
         raise ValueError('IR/Raman 目标必须使用 Gamma 单点')
-    if (not dispersion and system == 'polar' and epsil and not zeu
-            and any(direction) and not settings.loto_disable):
+    # QE 7.5 dynmat.f90 calls nonanal only for Gamma without loto_2d.
+    direction = None
+    if not dispersion and system == 'polar' and epsil and not settings.loto_disable and not loto_2d:
+        direction = (1., 0., 0.)
+    if settings.q_direction is not None:
+        values = q_direction(settings.q_direction)
+        if direction is not None:
+            direction = values
+        elif any(values):
+            raise ValueError(LOTO_2D_NOTE if loto_2d and not dispersion else '当前目标不使用 Γ 点 LO-TO 方向。')
+    if direction and any(direction) and not zeu:
         raise ValueError('LO-TO 非解析项需要 zeu 有效电荷；请启用 zeu 或将 Gamma 方向设为 0 0 0')
     if not dispersion and epsil and not insulating:
         raise ValueError('介电响应、IR 和 Raman 要求绝缘体（occupations=fixed）')
@@ -509,10 +529,18 @@ def generate_inputs(scf, settings, path_data=None):
     # Explicitly request XML for spinor input: QE 7.5 no longer enables this
     # automatically for noncolin (phq_readin). Readers use the same .xml name.
     # q2r still appends .xml to its chosen flfrc output basename.
-    xml_suffix = '.xml' if (scf.get('system', 'noncolin', False)
-                            or scf.get('system', 'lspinorb', False)) else ''
+    xml = scf.dispersion_xml if dispersion else scf.use_xml
+    xml_suffix = '.xml' if xml else ''
     ph = {'prefix': scf.prefix, 'outdir': scf.outdir, 'fildyn': dyn + xml_suffix,
           'tr2_ph': str(options.tr2_ph), 'trans': options.trans}
+    files = {}
+    if uses_d3(scf):
+        name = hessian_name(prefix, dispersion=dispersion)
+        if len(os.fsencode(Path(scf.outdir) / name)) > 256:
+            raise ValueError('QE 7.5 的 DFT-D3 Hessian 完整路径超过 256 字节，请缩短 outdir 或 prefix。')
+        ph['dftd3_hess'] = name
+        files[prefix + '.d3hess.in'] = _namelist('INPUT', {
+            'prefix': scf.prefix, 'outdir': scf.outdir, 'filhess': name, 'q_gamma': not dispersion})
     ph.update({f'amass({i})': species.mass for i, species in enumerate(scf.species, 1)})
     if dispersion:
         ph.update(ldisp=True, **{f'nq{i}': value for i, value in enumerate(options.q_grid, 1)})
@@ -533,7 +561,7 @@ def generate_inputs(scf, settings, path_data=None):
         ph_text += '0.0 0.0 0.0\n'
         if options.selected_atoms:
             ph_text += ' '.join(map(str, options.selected_atoms)) + '\n'
-    files = {prefix + '.ph.in': ph_text}
+    files[prefix + '.ph.in'] = ph_text
     if not dispersion:
         dynmat = {'fildyn': dyn + xml_suffix, 'asr': options.asr, 'filout': prefix + '.dynmat.modes',
                   'filmol': prefix + '.molden'}
@@ -541,7 +569,7 @@ def generate_inputs(scf, settings, path_data=None):
             dynmat['axis'] = options.periodic_axis
         if options.selected_atoms:
             dynmat['remove_interaction_blocks'] = True
-        if options.epsil and options.system == 'polar' and not options.loto_disable:
+        if options.q_direction is not None:
             dynmat.update({f'q({i})': value for i, value in enumerate(options.q_direction, 1)})
         if options.loto_2d:
             dynmat['loto_2d'] = True
@@ -555,8 +583,7 @@ def generate_inputs(scf, settings, path_data=None):
             raise ValueError('声子路径的 q 点必须有三个坐标')
         points.append(tuple(_number(value, '声子路径 q 坐标') for value in point))
     if options.dimension < 3:
-        inactive = [i for i in range(3) if ((options.dimension == 2 and i == options.periodic_axis - 1)
-                    or (options.dimension == 1 and i != options.periodic_axis - 1))]
+        inactive = _inactive_axes(options.dimension, options.periodic_axis)
         if any(abs(point[i]) > 1e-9 for point in points for i in inactive):
             raise ValueError('声子路径包含非周期方向的非零 q 坐标')
     q2r = {'fildyn': dyn + xml_suffix, 'flfrc': prefix + '.fc', 'zasr': options.zasr}
@@ -573,7 +600,10 @@ def generate_inputs(scf, settings, path_data=None):
             q2r['write_lr'] = matdyn['read_lr'] = True
     files[prefix + '.q2r.in'] = _namelist('INPUT', q2r)
     files[prefix + '.matdyn.in'] = _namelist('INPUT', matdyn) + _matdyn_q_rows(points, path_data)
-    files[prefix + '.path.json'] = json.dumps({**path_data, 'nat': scf.nat}, ensure_ascii=False, indent=2) + '\n'
+    from .phonon_provenance import bind_path
+    if uses_d3(scf) and any(n > 1 for n in options.q_grid):
+        path_data = {**path_data, 'warnings': [*path_data.get('warnings', []), D3_Q_NOTE]}
+    files[prefix + '.path.json'] = bind_path(scf, path_data, files[prefix + '.matdyn.in'])
     return files
 
 

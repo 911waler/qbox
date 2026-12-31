@@ -4,15 +4,13 @@ PP_PSWFC supplies angular channels, not material-specific energy windows or
 Wannier radial functions. Repeated radial/angular channels require manual
 selection until the projection interface supports distinct radial functions.
 """
-from collections import Counter
 from decimal import InvalidOperation
-import math
-import os
 from pathlib import Path
 import re
 
-from .wannier_basis_help import _number, _path, _valence
-from .wannier_inputs import _indices, _integer, parse_qe, projection_lines
+from .band_count import occupied_count, total_moment
+from .wannier_basis_help import _electron_count, _header_valence, _path, _upf_paths, _upf_text
+from .wannier_inputs import _index_ranges, _indices, _integer, parse_qe, projection_lines
 
 
 def _positive_int(value):
@@ -22,8 +20,7 @@ def _positive_int(value):
         return None
 
 
-def _shells(path):
-    text = re.sub(r'<!--.*?-->', '', path.read_text(encoding='utf-8'), flags=re.S)
+def _shells(text):
     blocks = re.findall(r'<PP_PSWFC(?:\s[^>]*)?>(.*?)</PP_PSWFC\s*>', text, re.I | re.S)
     if len(blocks) != 1:
         raise ValueError('UPF 缺少唯一的 PP_PSWFC 原子轨道段')
@@ -43,28 +40,8 @@ def _shells(path):
 
 def _excluded(value):
     """Count unique band indices without expanding potentially large ranges."""
-    if value is None or value == '' or value == []:
-        return 0, 0
-    items = re.split(r'[\s,;]+', value.strip()) if isinstance(value, str) else value
-    if not isinstance(items, (list, tuple)):
-        raise ValueError('排除能带须为编号或编号范围')
-    intervals = []
-    for item in items:
-        match = re.fullmatch(r'(\d+)\s*[-:]\s*(\d+)', str(item))
-        if match:
-            first, last = map(int, match.groups())
-        else:
-            first = last = _integer(item, '排除能带')
-        if first < 1 or last < first:
-            raise ValueError('排除能带编号范围无效')
-        intervals.append((first, last))
-    merged = []
-    for first, last in sorted(intervals):
-        if merged and first <= merged[-1][1] + 1:
-            merged[-1] = merged[-1][0], max(last, merged[-1][1])
-        else:
-            merged.append((first, last))
-    return sum(last-first+1 for first, last in merged), max((last for _, last in merged), default=0)
+    merged = _index_ranges(value, 'exclude_bands')
+    return sum(last-first+1 for first, last in merged), merged[-1][1] if merged else 0
 
 
 def apply_initial_defaults(config):
@@ -103,26 +80,19 @@ def apply_initial_defaults(config):
     electrons, suggested = None, None
     try:
         root = _path(config.get('run_root') or Path.cwd(), Path.cwd())
-        pseudo_dir = _path(qe.pseudo_dir or os.environ.get('ESPRESSO_PSEUDO')
-                           or Path.home() / 'espresso/pseudo', root)
-        start, end, _ = qe.cards['ATOMIC_SPECIES']
-        filenames = {}
-        for row in qe.text[start:end].splitlines()[1:]:
-            fields = row.split('!', 1)[0].split()
-            if fields:
-                filenames[fields[0]] = fields[2]
-        counts = Counter(label for label, _ in qe.atoms)
-        paths = {label: _path(filenames[label], pseudo_dir) for label in qe.species}
-        charge = _number(qe.get('system', 'tot_charge', 0))
-        proposed_electrons = sum(counts[label] * _valence(paths[label]) for label in qe.species) - charge
-        if not proposed_electrons.is_finite() or proposed_electrons <= 0:
-            raise ValueError('UPF 价电子与 tot_charge 得到无效电子数')
-        electrons = proposed_electrons
-        suggested = []
-        for label in qe.species:
-            orbitals = _shells(paths[label])
-            suffix = '(u,d)' if qe.spin_mode == 'spinor' else ''
-            suggested.append(f'{label}:{orbitals}{suffix}')
+        valences, suggested = {}, []
+        suffix = '(u,d)' if qe.spin_mode == 'spinor' else ''
+        for label, path in _upf_paths(qe, root).items():
+            text = _upf_text(path.read_bytes())
+            valences[label] = _header_valence(text)
+            if suggested is not None:
+                try:
+                    suggested.append(f'{label}:{_shells(text)}{suffix}')
+                except ValueError as error:
+                    # UPF1 and repeated radial shells can still prove N.
+                    suggested = None
+                    notes.append(f'未自动选择原子投影：{label} 的 {error}。请手动选择轨道。')
+        electrons, _, _ = _electron_count(qe, valences)
     except (OSError, UnicodeError, ValueError, TypeError, KeyError, InvalidOperation) as error:
         suggested = None
         notes.append(f'未自动选择原子投影：请检查实际 UPF 或手动选择轨道。原因：{error}')
@@ -154,23 +124,32 @@ def apply_initial_defaults(config):
     if nw is not None and electrons is not None and electrons > 0:
         try:
             excluded_count, excluded_max = _excluded(config.get('exclude_bands'))
-            capacity = math.ceil(electrons / 2) if qe.spin_mode == 'scalar' else math.ceil(electrons)
-            minimum = max(_positive_int(qe.nbnd) or 0, nw + excluded_count, capacity)
+            system = qe.namelists['system']
+            capacity = occupied_count(system, float(electrons))
+            unconstrained = qe.spin_mode == 'collinear' and total_moment(system) is None
+            if unconstrained:
+                notes.append('未约束共线总磁矩，首轮按完全极化估算通道容量。已有带数可按实际自旋占据核对。')
+            required = nw + excluded_count
             if qe.spin_mode == 'collinear':
                 for channel in (config.get('channels') or {}).values():
                     channel_nw = _positive_int(channel.get('num_wann', nw))
                     if channel_nw is not None:
                         count, highest = _excluded(channel.get('exclude_bands', config.get('exclude_bands')))
-                        minimum = max(minimum, channel_nw + count)
+                        required = max(required, channel_nw + count)
                         excluded_max = max(excluded_max, highest)
+            # A previous SCF nbnd and the full-polarization estimate guide an
+            # initial choice. Neither is a physical minimum for a new NSCF.
+            minimum = max(required, excluded_max,
+                          occupied_count({}, float(electrons)) if unconstrained else capacity)
             if config.get('nbnd') is None and 'nbnd' not in manual:
-                buffer = max(4, math.ceil(minimum * .25))
-                proposal = minimum + buffer
+                base = max(_positive_int(qe.nbnd) or 0, required, capacity)
+                buffer = max(4, (base + 3) // 4)
+                proposal = base + buffer
                 if excluded_max > proposal:
                     notes.append('排除能带编号超过首轮估计范围；请手动设置 nbnd，未自动填入。')
                 else:
-                    fill('nbnd', proposal, f'基数 {minimum} 取原 SCF 带数、轨道数加排除数与电子容量下限的最大值，再加 {buffer} 条首轮空带余量；需要后续检查能区覆盖。')
-        except (ValueError, TypeError, AttributeError) as error:
+                    fill('nbnd', proposal, f'基数 {base} 取原 SCF 带数、轨道数加排除数与电子容量估计的最大值，再加 {buffer} 条首轮空带余量。需要后续检查能区覆盖。')
+        except (ValueError, TypeError, AttributeError, OverflowError) as error:
             notes.append(f'无法估计首轮能带数，请检查能带排除/分通道设置：{error}')
     elif config.get('nbnd') is None:
         notes.append('轨道数或 UPF 电子容量信息不足，未自动估计 nbnd；请手动设置。')

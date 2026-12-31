@@ -112,9 +112,9 @@ class WannierMenuTests(unittest.TestCase):
         config = {'mode': 'new', 'source': '/run/scf.in', 'source_output_mode': 'off',
                   'qe_progress': {
                       'scf': {'input': '/run/scf.in', 'output': '/run/scf.out', 'completed': True,
-                              'data_present': True, 'run_root': '/run'},
+                              'data_present': True, 'data_verified': True, 'run_root': '/run'},
                       'nscf': {'input': '/run/nscf.in', 'output': '/run/nscf.out', 'completed': True,
-                               'data_present': False, 'run_root': '/run', 'reusable': False}}}
+                               'data_present': False, 'data_note': '缺少保存数据', 'run_root': '/run', 'reusable': False}}}
         answers, messages = iter(['1', 'b', '2', 'q']), []
         menu.run_interactive(config, lambda _: next(answers), messages.append)
         summaries = [line for line in messages if '保存数据' in line]
@@ -138,7 +138,7 @@ class WannierMenuTests(unittest.TestCase):
         shown = '\n'.join(messages)
         self.assertIn('scf.out', shown)
         self.assertIn('已完成', shown)
-        self.assertIn('保存数据存在', shown)
+        self.assertIn('保存数据未确认', shown)
 
     def test_resume_rechecks_completed_nscf_preserving_saved_dimensions_and_output_mode(self):
         from qbox.io.wannier_workflow import initial_config

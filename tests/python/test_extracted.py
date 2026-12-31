@@ -151,6 +151,7 @@ class ExtractedPythonTests(unittest.TestCase):
             (root / "C.upf").write_text('<PP_HEADER z_valence="4"/>\n')
             source = root / "scf.in"
             source.write_text(
+                "&CONTROL pseudo_dir='./' /\n"
                 "&SYSTEM\n tot_charge = 1.0D+0,\n/\n"
                 "ATOMIC_SPECIES\nC 12.0 C.upf\n"
                 "ATOMIC_POSITIONS crystal\nC 0 0 0\nC .5 .5 .5\n"

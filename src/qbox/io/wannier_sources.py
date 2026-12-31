@@ -8,7 +8,8 @@ import stat
 import subprocess
 import tempfile
 
-from .wannier_inputs import parse_qe
+from .lattice_math import determinant as _determinant, cross
+from .wannier_inputs import _same_sites, parse_qe
 
 
 _STRUCTURE = r'''
@@ -75,16 +76,8 @@ def _element(label):
     return match[1] if match else None
 
 
-def _determinant(cell):
-    a, b, c = cell
-    return (a[0] * (b[1]*c[2] - b[2]*c[1]) - a[1] * (b[0]*c[2] - b[2]*c[0])
-            + a[2] * (b[0]*c[1] - b[1]*c[0]))
-
-
 def _canonical_cell(cell):
     """Express lattice vectors in their own orthonormal Cartesian frame."""
-    def cross(a, b):
-        return (a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0])
     def unit(vector):
         norm = math.hypot(*vector)
         return tuple(value / norm for value in vector)
@@ -95,8 +88,6 @@ def _canonical_cell(cell):
 
 
 def _same_structure(first, second):
-    if len(first.atoms) != len(second.atoms):
-        return False
     # A common proper Cartesian rotation is harmless. Basis changes,
     # reflections, primitive-cell transformations and supercells are excluded.
     if _determinant(first.cell) * _determinant(second.cell) <= 0:
@@ -104,35 +95,7 @@ def _same_structure(first, second):
     if any(math.dist(a, b) > _TOLERANCE for a, b in
            zip(_canonical_cell(first.cell), _canonical_cell(second.cell))):
         return False
-    edges = []
-    for label, position in first.atoms:
-        element = _element(label)
-        if element is None:
-            return False
-        compatible = []
-        for index, (other, coordinates) in enumerate(second.atoms):
-            if _element(other) != element:
-                continue
-            delta = [a-b-round(a-b) for a, b in zip(position, coordinates)]
-            cartesian = [sum(delta[i]*first.cell[i][j] for i in range(3)) for j in range(3)]
-            if sum(value*value for value in cartesian) <= _TOLERANCE**2:
-                compatible.append(index)
-        if not compatible:
-            return False
-        edges.append(compatible)
-    # Match each atom once; reordering or close neighbours must not allow one
-    # target atom to stand in for two distinct source atoms.
-    assigned = {}
-    def assign(atom, seen):
-        for target in edges[atom]:
-            if target in seen:
-                continue
-            seen.add(target)
-            if target not in assigned or assign(assigned[target], seen):
-                assigned[target] = atom
-                return True
-        return False
-    return all(assign(atom, set()) for atom in range(len(edges)))
+    return _same_sites(first, second, _TOLERANCE, species_key=_element)
 
 
 def _read_qe(path, calculation):

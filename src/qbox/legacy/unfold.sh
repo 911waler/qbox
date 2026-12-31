@@ -43,7 +43,7 @@ function qe_unfold_patch_bands_input (){
 }
 
 function qe_unfold_read_nbnd (){
-	awk 'tolower($0) ~ /^[[:space:]]*nbnd[[:space:]]*=/ {line=$0; sub(/^[^=]*=/,"",line); gsub(/[,[:space:]]/,"",line); print line; exit}' "$1"
+	qbox_python -m qbox.io.unfold_write_input nbnd "$1"
 }
 
 function qe_unfold_validate_pw_pair (){
@@ -91,7 +91,7 @@ function qe_extract_unfold_band_edges (){
 	if [ "$reference_mode" != "relative" ] && [ "$reference_mode" != "absolute" ]; then
 		echo
 		qe_menu_read value '指定能量作为价带和导带分界，选择能量标尺' '' '' \
-			'  1) 相对于费米能级 E-EF（推荐，与 unfold 图一致）' \
+			'  1) 相对于 SCF 参考能（费米能、带隙中点或 HOMO，与展开图一致）' \
 			'  2) QE 绝对能量' || return $?
 		case "$value" in
 			1) reference_mode="relative" ;;
@@ -103,7 +103,7 @@ function qe_extract_unfold_band_edges (){
 	reference_value="${QE_UNFOLD_EDGE_REFERENCE_ENERGY:-}"
 	while ! echo "$reference_value" | awk 'NF==1 && $1 ~ /^[-+]?[0-9]*\.?[0-9]+([eE][-+]?[0-9]+)?$/ {exit 0} {exit 1}'; do
 		if [ "$reference_mode" == "relative" ]; then
-			qe_read_field reference_value ' 请输入分界能量 E-EF，单位 eV；直接回车使用 0 eV。' 0 || return $?
+			qe_read_field reference_value ' 请输入相对 SCF 参考能的分界能量，单位 eV；直接回车使用 0 eV。' 0 || return $?
 		else
 			qe_read_field reference_value ' 请输入 QE 绝对分界能量，单位 eV。' || return $?
 		fi
@@ -112,8 +112,8 @@ function qe_extract_unfold_band_edges (){
 
 	weight_threshold="${QE_UNFOLD_EDGE_WEIGHT_THRESHOLD:-}"
 	while ! echo "$weight_threshold" | awk 'NF==1 && $1 ~ /^[0-9]*\.?[0-9]+([eE][-+]?[0-9]+)?$/ && $1 >= 0 && $1 <= 1 {exit 0} {exit 1}'; do
-		qe_read_field weight_threshold ' 请输入全局归一化展开权重阈值 0-1；直接回车使用 0（不过滤）。' || return $?
-		[ -z "$weight_threshold" ] && weight_threshold="0"
+		qe_read_field weight_threshold ' 请输入全局归一化展开权重阈值 0-1；直接回车使用 0.01。零权重始终排除，阈值 0 仅供包络分析。' || return $?
+		[ -z "$weight_threshold" ] && weight_threshold="0.01"
 	done
 
 	energy_tolerance="${QE_UNFOLD_EDGE_ENERGY_TOLERANCE:-}"
@@ -230,7 +230,12 @@ function qe_generate_unfold_inputs (){
 	done
 	defect_abs=`readlink -f "$defect_supercell_cif"`
 	qe_unfold_prepare_geometry "$primitive_cif" "$pristine_supercell_cif" "$defect_supercell_cif" "$k_spacing" "$output_dir" || return 1
-	ln -sfn "$defect_abs" "$output_dir/${calc_prefix}.cif"
+	local link_target="$output_dir/${calc_prefix}.cif"
+	if [ -e "$link_target" ] && [ ! -L "$link_target" ]; then
+		[ "$link_target" -ef "$defect_abs" ] || { echo " 已有其他结构 $link_target，请另选前缀。" >&2; return 1; }
+	else
+		ln -sfnT -- "$defect_abs" "$link_target" || return 1
+	fi
 
 	qe_print_input_generation_header "${output_dir}/${calc_prefix}.scf.in" "pw.x / SCF（unfold）"
 	echo ' 进入 unfold SCF 的 pw.x 参数菜单；15 秒无操作将按当前默认值生成。'
@@ -253,9 +258,12 @@ function qe_generate_unfold_inputs (){
 	) || return 1
 
 	qe_unfold_patch_bands_input "$output_dir/${calc_prefix}.bands.in" "$output_dir/unfold-kpoints.in" || return 1
-	qe_unfold_validate_nc_pseudos "$output_dir/${calc_prefix}.scf.in" || return 1
-	qe_unfold_validate_nc_pseudos "$output_dir/${calc_prefix}.bands.in" || return 1
-	qe_unfold_validate_pw_pair "$output_dir/${calc_prefix}.scf.in" "$output_dir/${calc_prefix}.bands.in" || return 1
+	(
+		cd "$output_dir" || exit 1
+		qe_unfold_validate_nc_pseudos "${calc_prefix}.scf.in" &&
+		qe_unfold_validate_nc_pseudos "${calc_prefix}.bands.in" &&
+		qe_unfold_validate_pw_pair "${calc_prefix}.scf.in" "${calc_prefix}.bands.in"
+	) || return 1
 	nbnd=`qe_unfold_read_nbnd "$output_dir/${calc_prefix}.bands.in"`
 	if ! echo "$nbnd" | awk '$1~/^[0-9]+$/&&$1>0{exit 0}{exit 1}'; then
 		echo " 错误：${output_dir}/${calc_prefix}.bands.in 未显式设置有效 nbnd。"
@@ -267,7 +275,7 @@ function qe_generate_unfold_inputs (){
 	fi
 	qe_print_input_generation_header "${output_dir}/unfold.in" "unfold.x / 能带展开"
 	qe_unfold_write_input "$calc_prefix" "$first_band" "$nbnd" "$output_dir" || return 1
-	printf '%s\n' "$calc_prefix" > "$output_dir/unfold.prefix"
+	printf '%s\n' "$calc_prefix" > "$output_dir/unfold.prefix" || return 1
 	echo
 	echo " unfold 输入已生成：${output_dir}/${calc_prefix}.scf.in、${output_dir}/${calc_prefix}.bands.in、${output_dir}/unfold.in"
 }
@@ -288,6 +296,14 @@ function run_qe_unfold_calculation (){
 	calc_prefix=`head -n 1 "$output_dir/unfold.prefix"`
 	scf_input="${calc_prefix}.scf.in"
 	bands_input="${calc_prefix}.bands.in"
+	qe_validate_calc_prefix "$calc_prefix" || return 1
+	(
+		cd "$output_dir" || exit 1
+		qe_unfold_validate_nc_pseudos "$scf_input" &&
+		qe_unfold_validate_nc_pseudos "$bands_input" &&
+		qe_unfold_validate_pw_pair "$scf_input" "$bands_input" &&
+		qbox_python -m qbox.io.unfold_write_input check "$calc_prefix" .
+	) || return 1
 	qe_ensure_runtime_for mpirun pw.x unfold.x || return 1
 	local mpi_resources
 	mpi_resources="$(qe_mpi_resource_context)"
@@ -296,11 +312,12 @@ function run_qe_unfold_calculation (){
 	(
 		cd "$output_dir" || exit 1
 		set -o pipefail
-		mpirun -np "$pw_threads" pw.x -in "$scf_input" 2>&1 | tee scf.out &&
-		qe_output_success scf.out &&
-		mpirun -np "$pw_threads" pw.x -in "$bands_input" 2>&1 | tee bands.out &&
-		qe_output_success bands.out &&
-		mpirun -np "$unfold_threads" unfold.x -in unfold.in 2>&1 | tee unfold.out
+		qe_run_pw_stage scf_status . scf.out "$pw_threads" "$scf_input" "$calc_prefix" scf &&
+		qe_run_pw_stage band_status . bands.out "$pw_threads" "$bands_input" "$calc_prefix" bands &&
+		qbox_python -m qbox.io.unfold_write_input begin "$calc_prefix" . &&
+		{ for value in enk.dat wnk.dat; do qe_backup_input "$value" || exit 1; done; } &&
+		mpirun -np "$unfold_threads" unfold.x -in unfold.in 2>&1 | tee unfold.out &&
+		qbox_python -m qbox.io.unfold_write_input record "$calc_prefix" .
 	)
 	status=$?
 	if [ "$status" -eq 0 ] && [ -s "$output_dir/enk.dat" ] && [ -s "$output_dir/wnk.dat" ]; then

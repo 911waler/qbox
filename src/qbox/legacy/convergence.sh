@@ -20,48 +20,7 @@ function qbox_extract_convergence_data (){
 	staged_data="$data_stage/energy-all.dat"
 	staged_last="$last_stage/energy-last.dat"
 	if [ "$status" -eq 0 ]; then
-		awk '
-			function numeric(value, normalized) {
-				normalized=value
-				gsub(/[dD]/, "E", normalized)
-				return normalized ~ /^[+-]?(([0-9]+([.][0-9]*)?)|([.][0-9]+))([Ee][+-]?[0-9]+)?$/
-			}
-			function energy_value(line, fields, field_count, candidate) {
-				sub(/^[[:space:]]+/, "", line)
-				sub(/[[:space:]]+$/, "", line)
-				if (substr(line, 1, 1) == "!") {
-					sub(/^![[:space:]]*/, "", line)
-				}
-				gsub(/=/, " = ", line)
-				field_count=split(line, fields, /[[:space:]]+/)
-				if (field_count != 5 || tolower(fields[1]) != "total" || tolower(fields[2]) != "energy" || fields[3] != "=" || tolower(fields[5]) != "ry") return ""
-				candidate=fields[4]
-				if (!numeric(candidate)) return ""
-				gsub(/[dD]/, "E", candidate)
-				return candidate
-			}
-			{
-				line=$0
-				sub(/^[[:space:]]+/, "", line)
-				sub(/[[:space:]]+$/, "", line)
-				if (index(line, "!") == 0 && tolower(line) !~ /^total[[:space:]]+energy([[:space:]]|$)/) next
-				value=energy_value(line, fields)
-				if (length(value) == 0) {
-					invalid=1
-					next
-				}
-				count++
-				if (count == 1) baseline=value
-				printf "%d\t%.12g\n", count, (value-baseline)*13.6057
-			}
-			END { exit !(invalid == 0 && count > 1) }
-		' "$qe_output" >"$staged_data" || status=$?
-	fi
-	if [ "$status" -eq 0 ] && [ ! -s "$staged_data" ]; then
-		status=1
-	fi
-	if [ "$status" -eq 0 ]; then
-		tail -n 5 "$staged_data" >"$staged_last" || status=$?
+		qbox_python -m qbox.io.convergence "$qe_output" "$staged_data" "$staged_last" || status=$?
 	fi
 	if [ "$status" -eq 0 ]; then
 		qbox_postprocess_install_output "$staged_data" "$data_file" || status=$?
@@ -152,7 +111,7 @@ function qbox_scan_publish_stage (){
 
 function qbox_prepare_ecut_scan (){
 	local template scan_dir start step end dual_list
-	local ecutwfc dual ecutrho output temporary status stage_dir target_name existing
+	local i ecutwfc dual ecutrho output temporary status stage_dir target_name existing
 	local -a ecutwfc_values=() ecutrho_values=() target_names=()
 	[ "$#" -eq 6 ] || return 2
 	template="$1"
@@ -164,11 +123,6 @@ function qbox_prepare_ecut_scan (){
 	[ -f "$template" ] && [ ! -L "$template" ] || return 1
 	awk -v a="$start" -v b="$step" -v c="$end" 'BEGIN {exit !(a ~ /^[0-9]+([.][0-9]+)?$/ && b ~ /^[0-9]+([.][0-9]+)?$/ && c ~ /^[0-9]+([.][0-9]+)?$/ && a>0 && b>0 && c>=a)}' || return 1
 	awk -v list="$dual_list" 'BEGIN {if (list !~ /[^[:space:]]/) exit 1; n=split(list, a, /[[:space:]]+/); if (n < 1) exit 1; for (i=1; i<=n; i++) if (a[i] !~ /^[0-9]+([.][0-9]+)?$/ || a[i]<=0) exit 1}' || return 1
-	awk '
-		BEGIN {wfc=0; rho=0}
-		{low=tolower($0); if (low ~ /^[[:space:]]*ecutwfc[[:space:]]*=/) wfc=1; if (low ~ /^[[:space:]]*ecutrho[[:space:]]*=/) rho=1}
-		END {exit !(wfc && rho)}
-	' "$template" || return 1
 	[ -n "$scan_dir" ] && [ ! -e "$scan_dir" ] && [ ! -L "$scan_dir" ] || return 1
 	for ecutwfc in $(seq "$start" "$step" "$end"); do
 		for dual in $dual_list; do
@@ -197,25 +151,25 @@ function qbox_prepare_ecut_scan (){
 			qbox_scan_remove_stage "$stage_dir"
 			return 1
 		}
-			awk -v ewfc="$ecutwfc" -v erho="$ecutrho" '
-				BEGIN {wfc=0; rho=0}
-				{low=tolower($0); if (!wfc && low ~ /^[[:space:]]*ecutwfc[[:space:]]*=/) {$0="   ecutwfc = " ewfc; wfc=1} if (!rho && low ~ /^[[:space:]]*ecutrho[[:space:]]*=/) {$0="   ecutrho = " erho; rho=1} print}
-				END {exit !(wfc && rho)}
-			' "$template" >"$temporary"
-			status=$?
-			if [ "$status" -eq 0 ]; then
-				chmod --reference="$template" -- "$temporary" || status=$?
-			fi
-			if [ "$status" -eq 0 ]; then
-				mv -f -- "$temporary" "$output" || status=$?
-			fi
-			[ "$status" -eq 0 ] || rm -f -- "$temporary"
-			qe_cleanup_unregister "$temporary"
-			if [ "$status" -ne 0 ]; then
-				qbox_scan_remove_stage "$stage_dir"
-				return "$status"
-			fi
+		qbox_python -m qbox.io.pw_edits "$template" cutoff "$ecutwfc" "$ecutrho" >"$temporary"
+		status=$?
+		if [ "$status" -eq 0 ]; then
+			chmod --reference="$template" -- "$temporary" || status=$?
+		fi
+		if [ "$status" -eq 0 ]; then
+			mv -f -- "$temporary" "$output" || status=$?
+		fi
+		[ "$status" -eq 0 ] || rm -f -- "$temporary"
+		qe_cleanup_unregister "$temporary"
+		if [ "$status" -ne 0 ]; then
+			qbox_scan_remove_stage "$stage_dir"
+			return "$status"
+		fi
 	done
+	printf '%s\n' "${target_names[@]}" >"$stage_dir/scan-order.txt" || {
+		qbox_scan_remove_stage "$stage_dir"
+		return 1
+	}
 	qbox_scan_publish_stage "$stage_dir" "$scan_dir" || {
 		qbox_scan_remove_stage "$stage_dir"
 		return 1
@@ -224,7 +178,7 @@ function qbox_prepare_ecut_scan (){
 
 function qbox_prepare_kpoint_scan (){
 	local template scan_dir mesh_list
-	local mesh name output temporary status stage_dir target_name existing
+	local i mesh name output temporary status stage_dir target_name existing
 	local -a meshes=() target_names=()
 	[ "$#" -eq 3 ] || return 2
 	template="$1"
@@ -232,7 +186,6 @@ function qbox_prepare_kpoint_scan (){
 	mesh_list="$3"
 	[ -f "$template" ] && [ ! -L "$template" ] || return 1
 	printf '%s\n' "$mesh_list" | awk -F, 'BEGIN {count=0} {for (i=1; i<=NF; i++) {gsub(/[[:space:]]+/, " ", $i); sub(/^ /, "", $i); sub(/ $/, "", $i); n=split($i, a, " "); if (n != 3 || a[1] !~ /^[1-9][0-9]*$/ || a[2] !~ /^[1-9][0-9]*$/ || a[3] !~ /^[1-9][0-9]*$/) exit 1; count++}} END {exit !(count > 0)}' || return 1
-	awk '{if (tolower($0) ~ /^[[:space:]]*k_points[[:space:]]+automatic/) found=1} END {exit !found}' "$template" || return 1
 	[ -n "$scan_dir" ] && [ ! -e "$scan_dir" ] && [ ! -L "$scan_dir" ] || return 1
 	while IFS= read -r mesh; do
 		name="$(printf '%s\n' "$mesh" | tr -d ' ')" || return 1
@@ -257,22 +210,9 @@ function qbox_prepare_kpoint_scan (){
 			qbox_scan_remove_stage "$stage_dir"
 			return 1
 		}
-		awk -v mesh="$mesh" '
-			BEGIN {found=0; skip_mesh=0}
-			{
-				if (skip_mesh) {skip_mesh=0; next}
-				low=tolower($0)
-				if (!found && low ~ /^[[:space:]]*k_points[[:space:]]+automatic/) {
-					print "K_POINTS automatic"
-					print "  " mesh " 0 0 0"
-					found=1
-					skip_mesh=1
-					next
-				}
-				print
-			}
-			END {exit !found}
-		' "$template" >"$temporary"
+		local -a dimensions
+		read -r -a dimensions <<< "$mesh"
+		qbox_python -m qbox.io.pw_edits "$template" mesh "${dimensions[@]}" >"$temporary"
 		status=$?
 		if [ "$status" -eq 0 ]; then
 			chmod --reference="$template" -- "$temporary" || status=$?
@@ -287,6 +227,10 @@ function qbox_prepare_kpoint_scan (){
 			return "$status"
 		fi
 	done
+	printf '%s\n' "${target_names[@]}" >"$stage_dir/scan-order.txt" || {
+		qbox_scan_remove_stage "$stage_dir"
+		return 1
+	}
 	qbox_scan_publish_stage "$stage_dir" "$scan_dir" || {
 		qbox_scan_remove_stage "$stage_dir"
 		return 1
@@ -304,19 +248,38 @@ function qbox_render_scan_batch_script (){
 #PBS -l walltime=1440:00:00
 #PBS -l nodes=1:ppn=9
 #PBS -V
- 
-set -o pipefail
+EOF
+	cat <<'EOF'
 
-cd \${PBS_O_WORKDIR}
- 
+set -euo pipefail
+cd -- "${PBS_O_WORKDIR:-.}"
+[ -s scan-order.txt ] || { echo 'Missing scan-order.txt' >&2; exit 1; }
+data="$(mktemp .energy.XXXXXXXX)"
+trap 'rm -f -- "$data"' EXIT
 n=0
-for inf in *.in
-do
-        n=\$((\$n+1))
-        mpirun -np 9 pw.x -i \${inf} &> \${inf//in/out} || exit \$?
-        grep -E '^[[:space:]]*![[:space:]]+total[[:space:]]+energy[[:space:]]*=' \${inf//in/out} |awk -v var="\$n" '{print var "\\t" \$5}' >> energy.dat || exit \$?
-done
- 
+while IFS= read -r inf; do
+    [[ "$inf" == scan_*.scf.in && "$inf" != */* && -f "$inf" ]] || exit 1
+    n=$((n+1))
+    out="${inf%.in}.out"
+    mpirun -np 9 pw.x -i "$inf" >"$out" 2>&1 </dev/null
+    awk -v n="$n" -v name="$inf" '
+        /JOB DONE/ {done=1}
+        tolower($0) ~ /error in routine|convergence not achieved|calculation \(exx\) stopped|error in exx restart/ {bad=1}
+        /EXX: now go back|cutoff for Fock operator/ {hybrid=1}
+        /EXX self-consistency reached/ {converged=1}
+        $2=="total" && $3=="energy" && $4=="=" && $6=="Ry" {
+            if ($1=="!") value=$5
+            if ($1=="!!") {hybrid=1; corrected=$5}
+        }
+        END {
+            if (hybrid) {if (!converged) exit 1; value=corrected}
+            gsub(/[dD]/, "E", value)
+            if (!done || bad || value !~ /^[+-]?([0-9]+[.]?[0-9]*|[.][0-9]+)([Ee][+-]?[0-9]+)?$/) exit 1
+            print n "\t" value "\t" name
+        }' "$out" >>"$data"
+done <scan-order.txt
+[ "$n" -gt 0 ]
+mv -- "$data" energy.dat
 EOF
 }
 
@@ -326,7 +289,7 @@ set grid
 set xlabel "Number"
 set ylabel "Total Energy (Ry)"
 unset key
-plot 'energy.dat' u 1:2 w lp lw 2 lc rgb "dark-blue" ps 1.5 pt 7,
+plot 'energy.dat' u 1:2 w lp lw 2 lc rgb "dark-blue" ps 1.5 pt 7
 pause -1
 EOF
 }

@@ -1,4 +1,5 @@
 import argparse
+import math
 import re
 import sys
 from pathlib import Path
@@ -6,12 +7,15 @@ from pathlib import Path
 import matplotlib as mpl
 import matplotlib.pyplot as plt
 
+from ..io.band_path import line_path, path_vertices, read_blocks
+from ..io.band_precision import recorded_edges
+from ..io.band_sources import checked_filling, checked_sources, find_input, require_current_data, stems
+from ..io.qe_energy import reference
+from ..io.qe_values import NUMBER_PATTERN, number
+from ..io.wannier_inputs import parse_namelists
+
 
 BANDS_FILE = Path("bands.dat.gnu")
-NSCF_FILE = Path("nscf.out")
-SCF_FILE = Path("scf.out")
-PARENT_NSCF_FILE = Path("../nscf.out")
-PARENT_SCF_FILE = Path("../scf.out")
 
 
 def normalize_klabel(label):
@@ -23,7 +27,7 @@ def normalize_klabel(label):
         "\\Gamma": r"$\Gamma$",
         "Γ": r"$\Gamma$",
     }
-    return replacements.get(label, label)
+    return "|".join(replacements.get(name, name) for name in label.split("|"))
 
 
 def set_nature_style():
@@ -54,156 +58,39 @@ def set_nature_style():
     })
 
 
-def candidate_files(patterns):
-    seen = set()
-    files = []
-    for pattern in patterns:
-        for path in sorted(Path(".").glob(pattern)):
-            if path.is_file() and path not in seen:
-                files.append(path)
-                seen.add(path)
-    return files
-
-
-def find_band_input_file():
-    patterns = ("*.bands.in", "*band*.in", "*.in")
-    for filename in candidate_files(patterns):
-        text = filename.read_text(encoding="utf-8", errors="ignore")
-        if re.search(r"^\s*K_POINTS\s*(?:\{|\()?crystal_b(?:\}|\))?", text, re.IGNORECASE | re.MULTILINE):
-            return filename
-    return None
-
-
-def find_bands_output_file():
-    patterns = ("bands.out", "band.out", "*bands*.out", "*band*.out")
-    for filename in candidate_files(patterns):
-        text = filename.read_text(encoding="utf-8", errors="ignore")
-        if "high-symmetry point:" in text and "x coordinate" in text:
-            return filename
-    return None
-
-
 def read_high_symmetry_labels(filename):
-    if filename is None or not filename.exists():
+    """Legacy file readers. The plot itself uses the verified input path."""
+    if filename is None or not filename.is_file():
         return [], None
-
-    lines = filename.read_text(encoding="utf-8", errors="ignore").splitlines()
-    for i, line in enumerate(lines):
-        if not re.search(r"^\s*K_POINTS\s*(?:\{|\()?crystal_b(?:\}|\))?", line, re.IGNORECASE):
-            continue
-
-        j = i + 1
-        while j < len(lines) and not lines[j].strip():
-            j += 1
-        if j >= len(lines):
-            return [], filename
-
-        try:
-            npoints = int(lines[j].split()[0])
-        except (ValueError, IndexError):
-            return [], filename
-
-        labels = []
-        for raw in lines[j + 1:j + 1 + npoints]:
-            if "!" in raw:
-                label = raw.split("!", 1)[1].strip().split()[0]
-            else:
-                label = ""
-            labels.append(normalize_klabel(label))
-        return labels, filename
-
-    return [], filename
+    try:
+        vertices, _ = path_vertices(filename.read_text(errors="replace"))
+    except ValueError:
+        return [], filename
+    return [normalize_klabel(label) for _, label in vertices], filename
 
 
 def read_high_symmetry_xcoords(filename):
-    if filename is None or not filename.exists():
+    if filename is None or not filename.is_file():
         return [], None
-
-    xcoords = []
-    pattern = re.compile(r"high-symmetry point:.*?x coordinate\s+([-+]?\d*\.?\d+(?:[Ee][-+]?\d+)?)")
-    with filename.open("r", encoding="utf-8", errors="ignore") as handle:
-        for line in handle:
-            match = pattern.search(line)
-            if match:
-                xcoords.append(float(match.group(1)))
-    return xcoords, filename
+    pattern = rf"high-symmetry point:.*?x coordinate\s+({NUMBER_PATTERN})"
+    matches = re.findall(pattern, filename.read_text(errors="replace"))
+    return [number(x, "高对称点横坐标") for x in matches], filename
 
 
 def read_high_symmetry_points(band_input, bands_output):
-    if band_input is None:
-        band_input = find_band_input_file()
-    if bands_output is None:
-        bands_output = find_bands_output_file()
-
-    labels, label_file = read_high_symmetry_labels(band_input)
-    xcoords, xcoord_file = read_high_symmetry_xcoords(bands_output)
-
-    if not xcoords:
-        return [], [], label_file, xcoord_file
-
-    if labels and len(labels) != len(xcoords):
-        print(
-            f"警告：高对称点标签数({len(labels)})与横坐标数({len(xcoords)})不一致，"
-            "将仅绘制竖向参考线。"
-        )
-        labels = []
-
-    if not labels:
-        labels = [""] * len(xcoords)
-
-    return labels, xcoords, label_file, xcoord_file
+    labels, source = read_high_symmetry_labels(band_input)
+    coords, log = read_high_symmetry_xcoords(bands_output)
+    if len(labels) != len(coords):
+        labels = [""] * len(coords)
+    return labels, coords, source, log
 
 
 def read_fermi_energy(*filenames):
-    for filename in filenames:
-        if not filename.exists():
-            continue
-        with filename.open("r", encoding="utf-8", errors="ignore") as handle:
-            for line in handle:
-                if "the Fermi energy is" in line:
-                    try:
-                        return float(line.split()[-2]), filename
-                    except (ValueError, IndexError):
-                        print(f"警告：解析费米能级失败：{line.strip()}")
-                        break
-                if "highest occupied" in line:
-                    match = re.search(r"([-+]?\d*\.?\d+(?:[Ee][-+]?\d+)?)", line)
-                    if match:
-                        return float(match.group(1)), filename
-    return None, None
+    return reference(filenames)[:2]
 
 
 def read_bands(filename):
-    if not filename.exists():
-        raise FileNotFoundError(f"未找到能带数据文件：{filename}")
-
-    bands = []
-    kpoints = []
-    energies = []
-
-    with filename.open("r", encoding="utf-8", errors="ignore") as handle:
-        for line in handle:
-            line = line.strip()
-            if not line:
-                if kpoints and energies:
-                    bands.append((kpoints, energies))
-                    kpoints = []
-                    energies = []
-                continue
-
-            parts = line.split()
-            if len(parts) < 2:
-                continue
-            kpoints.append(float(parts[0]))
-            energies.append(float(parts[1]))
-
-    if kpoints and energies:
-        bands.append((kpoints, energies))
-
-    if not bands:
-        raise ValueError(f"未能从 {filename} 中读取到能带数据。")
-
-    return bands
+    return [tuple(zip(*block)) for block in read_blocks(filename)]
 
 
 def ask_zero_reference(default="fermi"):
@@ -236,32 +123,39 @@ def ask_zero_reference(default="fermi"):
     return choices.get(answer, default)
 
 
+def _path_edges(bands, reference, *, homo=False):
+    """A gapped path has a constant occupied rank even if bands.x swaps rows."""
+    if not bands or reference is None or not math.isfinite(reference):
+        return None, None
+    kpoints = bands[0][0]
+    if not len(kpoints) or any(len(energies) != len(kpoints) or list(k) != list(kpoints)
+                               for k, energies in bands):
+        return None, None
+    rank = None
+    valence, conduction = -math.inf, math.inf
+    for energies in zip(*(values for _, values in bands)):
+        count = 0
+        for value in energies:
+            if not math.isfinite(value) or (not homo and abs(value-reference) < 1e-8):
+                return None, None
+            if value <= reference:
+                count += 1
+                valence = max(valence, value)
+            else:
+                conduction = min(conduction, value)
+        if rank is not None and count != rank:
+            return None, None
+        rank = count
+    return (valence if math.isfinite(valence) else None,
+            conduction if math.isfinite(conduction) else None)
+
+
 def estimate_cbm_energy(bands, fermi_energy):
-    if fermi_energy is None:
-        return None
-    candidates = [
-        value
-        for _, energies in bands
-        for value in energies
-        if value > fermi_energy + 1e-8
-    ]
-    if not candidates:
-        return None
-    return min(candidates)
+    return _path_edges(bands, fermi_energy)[1]
 
 
 def estimate_vbm_energy(bands, fermi_energy):
-    if fermi_energy is None:
-        return None
-    candidates = [
-        value
-        for _, energies in bands
-        for value in energies
-        if value < fermi_energy - 1e-8
-    ]
-    if not candidates:
-        return None
-    return max(candidates)
+    return _path_edges(bands, fermi_energy)[0]
 
 
 def decide_zero_reference(args, fermi_energy):
@@ -280,11 +174,13 @@ def decide_zero_reference(args, fermi_energy):
     return "fermi"
 
 
-def plot_bands(bands, fermi_energy, reference_energy, reference_label, output_prefix, high_symmetry):
+def plot_bands(bands, fermi_energy, reference_energy, reference_label, output_prefix, high_symmetry, spin_label=None, path=None):
     set_nature_style()
 
     fig, ax = plt.subplots(figsize=(3.35, 4.2), constrained_layout=True)
 
+    if spin_label:
+        ax.set_title(spin_label, fontsize=8)
     band_color = "#202124"
     fermi_color = "#B24A48"
     guide_color = "#8A8A8A"
@@ -294,7 +190,11 @@ def plot_bands(bands, fermi_energy, reference_energy, reference_label, output_pr
     for kpoints, energies in bands:
         if reference_energy is not None:
             energies = [value - reference_energy for value in energies]
-        ax.plot(kpoints, energies, color=band_color, linewidth=0.65)
+        if path:
+            for section in path.slices():
+                ax.plot(path.x[section], energies[section], color=band_color, linewidth=0.65)
+        else:
+            ax.plot(kpoints, energies, color=band_color, linewidth=0.65)
 
     if reference_energy is not None:
         ax.axhline(0.0, color=fermi_color, linestyle=(0, (3, 2)), linewidth=0.8)
@@ -318,6 +218,8 @@ def plot_bands(bands, fermi_energy, reference_energy, reference_label, output_pr
 
     if reference_energy is not None and reference_label == "fermi":
         ax.set_ylabel(r"Energy - $E_F$ (eV)")
+    elif reference_energy is not None and reference_label in {"midgap", "HOMO"}:
+        ax.set_ylabel(f"Energy - {reference_label} (eV)")
     elif reference_energy is not None and reference_label == "cbm":
         ax.set_ylabel("Energy - CBM (eV)")
     elif reference_energy is not None and reference_label == "vbm":
@@ -345,9 +247,11 @@ def parse_args(argv=None):
     )
     parser.add_argument("-i", "--input", default=str(BANDS_FILE), help="Input bands.dat.gnu file.")
     parser.add_argument("-o", "--output", default="band_structure", help="Output filename prefix.")
-    parser.add_argument("--band-input", default=None, help="pw.x bands input file containing K_POINTS crystal_b labels.")
-    parser.add_argument("--bands-output", default=None, help="bands.x output file containing high-symmetry x coordinates.")
+    parser.add_argument("--band-input", default=None, help="pw.x input with a labelled crystal_b or tpiba_b path.")
+    parser.add_argument("--bands-output", default=None, help="bands.x output log for verifying the data source.")
     parser.add_argument("--zero-reference", choices=("fermi", "cbm", "vbm", "none"), default=None, help="Energy zero reference.")
+    parser.add_argument("--all-channels", action="store_true", help="Plot both collinear spin components separately.")
+    parser.add_argument("--calc-prefix", help="Only use reference logs matching this QE prefix.")
     parser.add_argument("--zero-fermi", action="store_true", help="Shift Fermi level to 0 eV.")
     parser.add_argument("--no-zero-fermi", action="store_true", help="Keep absolute energy scale.")
     return parser.parse_args(argv)
@@ -359,47 +263,115 @@ def main(argv=None):
     if args.zero_fermi and args.no_zero_fermi:
         raise SystemExit("错误：--zero-fermi 和 --no-zero-fermi 不能同时使用。")
 
-    fermi_energy, fermi_file = read_fermi_energy(NSCF_FILE, SCF_FILE, PARENT_NSCF_FILE, PARENT_SCF_FILE)
-    if fermi_energy is None:
-        print("警告：未在 nscf.out、scf.out 或上一级目录中找到费米能级。")
-    else:
-        print(f"成功读取费米能级：{fermi_energy:.6f} eV，来源：{fermi_file}")
+    data = Path(args.input).resolve()
+    try:
+        source = Path(args.band_input).resolve() if args.band_input else find_input(data.parent)
+        model = parse_namelists(source.read_text()) if source else {}
+        prefix = model.get("control", {}).get("prefix", args.calc_prefix)
+        if args.calc_prefix and prefix != args.calc_prefix:
+            raise ValueError("能带输入的 prefix 与指定计算不一致。")
+        collinear = source and len(stems(source)) == 2
+        spun = [data.with_name(f"bands.{spin}.dat.gnu") for spin in ("up", "down")]
+        if args.all_channels and (collinear or not source) and any(path.is_file() for path in spun):
+            if not source and data.is_file():
+                raise ValueError("同时存在多套能带且无法识别对应输入，请指定所需能带文件。")
+            for path, spin in zip(spun, ("up", "down")):
+                if not path.is_file():
+                    print(f"警告：缺少 {path.name}，仅绘制现有单通道。")
+                    continue
+                log = path.with_name(f"bands.{spin}.out")
+                plot_channel(args, path, source, log, prefix, f"Spin {spin} (single channel)", f"{args.output}_{spin}")
+            return
+        name = data.name.removesuffix(".dat.gnu")
+        log = Path(args.bands_output) if args.bands_output else data.with_name(name + ".out")
+        label = None
+        if name in ("bands.up", "bands.down"):
+            label = f"Spin {name.split('.')[-1]} (single channel)"
+        elif collinear:
+            template = data.with_name(name + ".in")
+            spin = "unknown"
+            if template.is_file() and template.stat().st_mtime_ns <= data.stat().st_mtime_ns:
+                settings = parse_namelists(template.read_text()).get("bands", {})
+                spin = {1:"up", 2:"down"}.get(settings.get("spin_component", 1), "unknown")
+            label = f"Spin {spin} (single channel)"
+        elif "system" not in model:
+            label = "Unverified spin channel"
+        plot_channel(args, data, source, log, prefix, label, args.output)
+    except (OSError, KeyError, ValueError, TypeError) as exc:
+        raise SystemExit(f"能带绘图失败：{exc}") from exc
 
-    bands = read_bands(Path(args.input))
+
+def plot_channel(args, data, band_input, bands_output, prefix, spin_label, output):
+    require_current_data(data)
+    if spin_label:
+        print(f"{data.name}：{spin_label}。不能由单通道推断整个体系的带隙。")
+    sources = None
+    try:
+        sources = checked_sources(data, band_input, bands_output)
+    except (OSError, KeyError, ValueError, TypeError) as exc:
+        print(f"警告：无法核实能带与 SCF 的关联（{exc}），保留绝对能量。")
+    fermi_energy, fermi_file, kind = reference([sources[1]], prefix) if sources else (None, None, None)
+    if fermi_energy is not None:
+        print(f"读取能量参考 {kind}：{fermi_energy:.6f} eV，来源：{fermi_file}")
+    elif sources:
+        print("警告：本轮 SCF 未提供能量参考，保留绝对能量。")
+
+    bands = read_bands(data)
     zero_reference = decide_zero_reference(args, fermi_energy)
     if zero_reference is None:
         return
-    labels, xcoords, label_file, xcoord_file = read_high_symmetry_points(
-        Path(args.band_input) if args.band_input else None,
-        Path(args.bands_output) if args.bands_output else None,
-    )
-    if labels and xcoords:
-        print(f"高对称点标签来源：{label_file}")
-        print(f"高对称点横坐标来源：{xcoord_file}")
-        print("高对称路径：" + " | ".join(label or "?" for label in labels))
+    requested_zero = zero_reference
+    if zero_reference in {"vbm", "cbm"} and spin_label:
+        print("单通道不能确定全体系带边，改用共同的 SCF 能量参考或绝对能量。")
+        zero_reference = "fermi"
+    path = line_path(sources[2], len(bands[0][0])) if sources else None
+    labels, xcoords = [], []
+    if path:
+        raw, xcoords = path.ticks()
+        labels = [normalize_klabel(name) for name in raw]
+        print(f"高对称点与路径距离来自 {band_input}，路径为 " + " → ".join(raw))
     else:
-        print("警告：未能完整读取高对称点信息，将使用普通横坐标绘图。")
+        print("警告：缺少已核对的分段路径，使用数据文件横坐标，不附加推测的高对称点。")
 
     reference_energy = None
     reference_label = None
     if zero_reference == "fermi" and fermi_energy is not None:
         reference_energy = fermi_energy
-        reference_label = "fermi"
-    elif zero_reference == "cbm" and fermi_energy is not None:
-        reference_energy = estimate_cbm_energy(bands, fermi_energy)
-        reference_label = "cbm" if reference_energy is not None else None
+        reference_label = kind
+    elif zero_reference in {"cbm", "vbm"} and sources:
+        # A path can miss a partially occupied pocket on the uniform mesh.
+        try:
+            expected_rank = checked_filling(sources, allow_spinors=True)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+        precise = recorded_edges(data.parent)
+        if precise is not None:
+            valence, conduction = max(precise["valence"]), min(precise["conduction"])
+            if conduction - valence <= 1e-7:
+                raise ValueError("路径上的占据带和空带未分离。")
+        elif fermi_energy is None:
+            raise ValueError("旧数据缺少可核实的能量参考，不能自动选带。")
+        else:
+            valence, conduction = _path_edges(bands, fermi_energy, homo=(kind == "HOMO"))
+            if (valence is None or any(sum(value <= fermi_energy for value in column) != expected_rank
+                                       for column in zip(*(values for _, values in bands)))):
+                raise ValueError("路径上的占据带数与 SCF 填充不一致，请保留绝对能量或使用 SCF 参考。")
+            if zero_reference == "vbm" and kind == "HOMO":
+                valence = fermi_energy
+        reference_energy = conduction if zero_reference == "cbm" else valence
         if reference_energy is None:
-            print("警告：未能从能带数据估计 CBM，将保留绝对能量坐标。")
-    elif zero_reference == "vbm" and fermi_energy is not None:
-        reference_energy = estimate_vbm_energy(bands, fermi_energy)
-        reference_label = "vbm" if reference_energy is not None else None
-        if reference_energy is None:
-            print("警告：未能从能带数据估计 VBM，将保留绝对能量坐标。")
+            raise SystemExit("能带路径触及或穿过参考能量，或缺少目标带边。请选择费米能归零或保留绝对能量。")
+        reference_label = zero_reference
 
-    plot_bands(bands, fermi_energy, reference_energy, reference_label, args.output, (labels, xcoords))
+    actual_zero = zero_reference if reference_energy is not None else "none"
+    if actual_zero != requested_zero and args.all_channels:
+        output = output.replace(f"_band_structure_{requested_zero}", f"_band_structure_{actual_zero}")
+    plot_bands(bands, fermi_energy, reference_energy, reference_label, output, (labels, xcoords), spin_label, path)
 
     if reference_label == "fermi":
         print("已将 Fermi level 归零为 0 eV。")
+    elif reference_label in {"midgap", "HOMO"}:
+        print(f"已用 {reference_label} 归零，QE 未提供独立的费米能级。")
     elif reference_label == "cbm":
         print(f"已将 CBM 归零为 0 eV。CBM = {reference_energy:.6f} eV。")
     elif reference_label == "vbm":
@@ -407,7 +379,7 @@ def main(argv=None):
     elif fermi_energy is not None:
         print("保留绝对能量坐标，未进行能量零点平移。")
 
-    print(f"能带图已保存为 {args.output}.png/.svg")
+    print(f"能带图已保存为 {output}.png/.svg")
 
 
 if __name__ == "__main__":

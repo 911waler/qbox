@@ -43,12 +43,22 @@ def _palette(groups):
     return [reserved[g] if g in reserved else next(remaining) for g in groups]
 
 
-def _span(run):
-    gap, label = run.report["path_gap_eV"], run.report["reference"]
-    span = max(2.5, .5 * (gap or 0) + .8)
-    if label == "absolute":
-        span = np.max(np.abs(run.data.energies)) + .5
-    return span
+def energy_span(run):
+    report = run.report
+    if report["reference"] == "absolute":
+        return float(np.max(np.abs(run.data.energies))) + .5
+    # The midpoint of the union need not be the midpoint of the path.
+    offsets = [abs(item[key] - report["zero_eV"]) for item in report["samples"].values()
+               for key in ("occupied_max_eV", "empty_min_eV")]
+    return max(2.5, max(offsets, default=0.) + .8)
+
+
+def _sampling_note(report):
+    if "mesh" not in report["samples"] and "scf_occupations" not in report:
+        return ""
+    if report.get("alignment_warning"):
+        return "No resolved gap on combined samples"
+    return f'Combined gap {report["sampled_gap_eV"]:.3f} eV'
 
 
 def _draw_row(row, run, spin, palette, span, dos_max=None):
@@ -71,6 +81,10 @@ def _draw_row(row, run, spin, palette, span, dos_max=None):
     ax.set_xticks(ticks, labels if any(labels) else [f"{v:.2f}" for v in ticks], fontsize=8)
     ax.grid(axis="x", lw=.5, ls="--", color="#a1a8b2")
     ax.set_ylim(-span, span)
+    if report.get("no_empty_band") or any(value < zero + span for value in report.get("upper_limit_eV", {}).values()):
+        note = "No empty bands in one or more channels" if report["no_empty_band"] else "Limited upper band coverage"
+        ax.text(.99, .98, note, ha="right", va="top", transform=ax.transAxes, fontsize=7,
+                color="#8b3200", bbox=dict(fc="white", ec="none", alpha=.9, pad=1))
     ax.tick_params(axis="y", labelsize=8)
     ax.set_ylabel("Energy (eV)" if label == "absolute" else
                   rf"$E - E_{{\mathrm{{{label}}}}}$ (eV)", fontsize=9)
@@ -89,7 +103,7 @@ def _draw_row(row, run, spin, palette, span, dos_max=None):
         if gap < 1.95:
             dy = -dy
         ax.scatter(*at, s=38, facecolor="none", edgecolor="#15171a", lw=.7, zorder=3)
-        ax.annotate(name, at, xytext=(dx, dy), textcoords="offset points",
+        ax.annotate(("Path " if dos is not None else "") + name, at, xytext=(dx, dy), textcoords="offset points",
                     ha="left" if dx > 0 else "right", va="center", fontsize=7.5,
                     arrowprops=dict(arrowstyle="-", lw=.6, shrinkB=4),
                     bbox=dict(fc="white", ec="none", pad=.7), zorder=4)
@@ -118,7 +132,7 @@ def plot(target, run):
     report, dos = run.report, run.dos
     groups = report["groups"]
     palette = _palette(groups)
-    span, ns = _span(run), len(run.data.energies)
+    span, ns = energy_span(run), len(run.data.energies)
     x, gap = run.axis[0], report["path_gap_eV"]
     ratio = [3.2, 1] if dos is not None else [1]
     legends = [Line2D([], [], color=c, lw=1., marker="o", ms=4.5, label=name)
@@ -140,6 +154,8 @@ def plot(target, run):
         note = f'{len(x)} k points'
         if gap is not None:
             note += f"     Path gap = {gap:.3f} eV"
+        if detail := _sampling_note(report):
+            note = (f"Path gap {gap:.3f} eV     " if gap is not None else "") + detail
         fig.text(.97, 1 - .19 / height, note, fontsize=9, ha="right", va="center")
         fig.legend(handles=legends, loc="upper center", ncol=cols, frameon=False,
                    bbox_to_anchor=(.53, 1 - .29 / height), fontsize=8, columnspacing=1.25)
@@ -152,8 +168,9 @@ def plot(target, run):
 
 
 def _gap_label(run):
+    detail = _sampling_note(run.report)
     if not run.edges:
-        return ""
+        return detail
     x, ticks, labels, _ = run.axis
     sites = []
     for key in ("VBM", "CBM"):
@@ -161,15 +178,16 @@ def _gap_label(run):
         # A joined X|M tick represents two distinct endpoints.
         label = next((name for tick, name in zip(ticks, labels) if tick == x[i]), "")
         sites.append(label if label and "|" not in label else f"k {i + 1}")
-    return rf'$E_{{\mathrm{{g}}}}$ = {run.report["path_gap_eV"]:.3f} eV' + f"   ({sites[0]} → {sites[1]})"
+    path = f'Path gap {run.report["path_gap_eV"]:.3f} eV ({sites[0]} → {sites[1]})'
+    return "    ·    ".join(filter(None, (path, detail)))
 
 
-def plot_comparison(target, off, on):
+def plot_comparison(target, off, on, span=None):
     """Two aligned Fatband/PDOS rows with independent energy references."""
     plt.switch_backend("Agg")
     set_nature_style()
     runs = (off, on)
-    span = max(_span(run) for run in runs)
+    span = span or max(energy_span(run) for run in runs)
     groups = off.report["groups"]
     palette = _palette(groups)
     handles = [Line2D([], [], color=c, lw=1., marker="o", ms=4.6, label=g.replace(":", " "))
@@ -195,8 +213,10 @@ def plot_comparison(target, off, on):
             bottom = height / 2 * (1 - i) + 12.
             report = run.report
             # A small gap has no room for a legend or an edge annotation.
-            inside = lines == 1 and (report["path_gap_eV"] or 0) >= .52 * span
-            reserve = 0 if inside else 6. * lines + (7. if run.edges else 1.)
+            gap_note = _gap_label(run)
+            gap = report["sampled_gap_eV"] or 0
+            inside = lines == 1 and gap >= .52 * span
+            reserve = 0 if inside else 6. * lines + (7. if gap_note else 1.)
             h = top - bottom - reserve
             ax = fig.add_axes([14.2/width, bottom/height, 118./width, h/height])
             pd = fig.add_axes([134.8/width, bottom/height, 44.3/width, h/height], sharey=ax)
@@ -219,16 +239,16 @@ def plot_comparison(target, off, on):
             mesh = " × ".join(str(n) for n in report["mesh"][:3])
             desc = f'QE    ·    {report["path_points"]} k points    ·    {mesh} PDOS'
             fig.text(179.1/width, header, desc, fontsize=8.2, ha="right", va="center", color="#444952")
-            shift = min(.086, .21 * (report["path_gap_eV"] or 0) / (2 * span))
+            shift = min(.086, .21 * gap / (2 * span))
             legend_y = .5 + shift if inside else 1 + 3.2 * lines / h
             opts = dict(loc="center", bbox_to_anchor=(.5, legend_y), fontsize=8.2,
                         handlelength=1.3, handletextpad=.45, borderpad=.24, frameon=True,
                         facecolor="white", edgecolor="none", framealpha=1, fancybox=False)
             ax.legend(handles=handles, ncol=cols, columnspacing=1., **opts)
             pd.legend(handles=[total], **opts)
-            if run.edges:
+            if gap_note:
                 gap_y = .5 - shift if inside else 1 + (6. * lines + 3.6) / h
-                ax.text(.5, gap_y, _gap_label(run), transform=ax.transAxes, ha="center",
+                ax.text(.5, gap_y, gap_note, transform=ax.transAxes, ha="center",
                         va="center", fontsize=8.7, bbox=dict(fc="white", ec="none", pad=1.5))
         for suffix in ("png", "pdf", "svg"):
             fig.savefig(target / f"Fatband_PDOS_comparison.{suffix}", dpi=450, pad_inches=.075)

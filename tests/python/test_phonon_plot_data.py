@@ -27,6 +27,17 @@ class PhononPlotDataTests(unittest.TestCase):
                                    for coordinate, values in zip(x, modes)) + '\n')
         return np.asarray(modes)
 
+    def cartesian_path(self, points, modes=None):
+        x = np.r_[0., np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
+        self.frequency_file(points, self.table(x, modes))
+
+    def test_axis_alone_does_not_prove_cartesian_labels(self):
+        self.table([0, .25, .5])
+        self.matdyn(['0 0 0 2 ! Gamma', '.5 0 0 1 ! X'])
+        _, ticks, notes = self.prepare()
+        self.assertEqual(ticks, [])
+        self.assertTrue(any("方向" in note for note in notes))
+
     def metadata(self):
         points = np.asarray([[0, 0, 0], [.5, 0, 0], [.1, .1, .1], [0, .5, 0], [0, 0, 0]])
         x = np.r_[0., np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
@@ -41,7 +52,7 @@ class PhononPlotDataTests(unittest.TestCase):
         return metadata, path, points, modes
 
     def frequency_file(self, points, modes):
-        path = self.root / 'sample.freq'
+        path = self.gp.with_suffix("")
         lines = [f' &plot nbnd={len(modes[0])}, nks={len(points)} /']
         for point, values in zip(points, modes):
             lines.extend((' '.join(str(v) for v in point), ' '.join(str(v) for v in values)))
@@ -82,11 +93,12 @@ class PhononPlotDataTests(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 self.prepare()
 
-    def test_qbox_metadata_excludes_guards_and_merges_boundary_labels(self):
+    def test_unbound_metadata_excludes_guards_without_guessing_labels(self):
         self.metadata()
-        segments, ticks, _ = self.prepare()
+        segments, ticks, notes = self.prepare()
         self.assertEqual([x.tolist() for x, _ in segments], [[0, 1], [1, 2]])
-        self.assertEqual(ticks, [(0., 'Γ'), (1., 'X|Y'), (2., 'Γ')])
+        self.assertEqual(ticks, [])
+        self.assertTrue(any('未采用高对称点' in note for note in notes))
         self.assertFalse(any(np.any(values == 999) for _, values in segments))
 
     def test_mismatched_qbox_gp_axis_falls_back_without_labels(self):
@@ -106,11 +118,11 @@ class PhononPlotDataTests(unittest.TestCase):
     def test_companion_frequency_coordinates_and_modes_must_match(self):
         metadata, _, points, modes = self.metadata()
         self.frequency_file(points, modes)
-        self.assertTrue(self.prepare()[1])
+        self.assertEqual([len(x) for x, _ in self.prepare()[0]], [2, 2])
         for wrong_points, wrong_modes in ((points + .1, modes), (points, modes + 1)):
             self.frequency_file(wrong_points, wrong_modes)
             with self.subTest(coords=wrong_points.tolist()):
-                self.assertEqual(self.prepare()[1], [])
+                self.assertTrue(any("不匹配" in note for note in self.prepare()[2]))
 
     def test_wrong_count_or_mode_count_in_metadata_falls_back(self):
         metadata, path, _, _ = self.metadata()
@@ -120,7 +132,7 @@ class PhononPlotDataTests(unittest.TestCase):
             self.assertEqual(self.prepare()[1], [])
 
     def test_band_form_recovers_counts_comment_labels_and_disconnected_path(self):
-        self.table([0, .25, .5, .5 + 2**-.5, .75 + 2**-.5, 1 + 2**-.5])
+        self.cartesian_path([[0, 0, 0], [.25, 0, 0], [.5, 0, 0], [0, .5, 0], [.25, .5, 0], [.5, .5, 0]])
         self.matdyn(['0 0 0 2 ! Gamma', '.5 0 0 0 ! X',
                      '0 .5 0 2 ! Y', '.5 .5 0 999 ! M'])
         segments, ticks, _ = self.prepare()
@@ -129,27 +141,29 @@ class PhononPlotDataTests(unittest.TestCase):
         self.assertEqual(ticks, [(0., 'Γ'), (.5, 'X|Y'), (1., 'M')])
 
     def test_final_band_count_is_ignored(self):
-        self.table([0, .25, .5])
+        self.cartesian_path([[0, 0, 0], [.25, 0, 0], [.5, 0, 0]])
         self.matdyn(['0 0 0 2 ! G', '.5 0 0 0 ! X'])
         self.assertEqual(self.prepare()[1], [(0., 'G'), (.5, 'X')])
 
     def test_input_without_labels_does_not_guess_high_symmetry_names(self):
-        self.table([0, .25, .5])
+        self.cartesian_path([[0, 0, 0], [.25, 0, 0], [.5, 0, 0]])
         self.matdyn(['0 0 0 2', '.5 0 0 1'])
         self.assertEqual(self.prepare()[1], [])
 
     def test_comment_labels_use_first_token_like_electronic_band_plotting(self):
-        self.table([0, .25, .5])
+        self.cartesian_path([[0, 0, 0], [.25, 0, 0], [.5, 0, 0]])
         self.matdyn(['0 0 0 2 ! \\Gamma start of path', '.5 0 0 1 ! X endpoint'])
         self.assertEqual(self.prepare()[1], [(0., 'Γ'), (.5, 'X')])
 
-    def test_named_qe_vertices_keep_supplied_labels(self):
-        self.table([0, .25, .5])
+    def test_named_qe_vertices_require_a_verified_metric(self):
+        self.cartesian_path([[0, 0, 0], [.25, 0, 0], [.5, 0, 0]])
         self.matdyn(['gG 2', 'X 1'], crystal=True)
-        self.assertEqual(self.prepare()[1], [(0., 'Γ'), (.5, 'X')])
+        _, ticks, notes = self.prepare()
+        self.assertEqual(ticks, [])
+        self.assertTrue(any("缺少配套结构" in note for note in notes))
 
     def test_mismatched_band_count_and_cartesian_distances_fall_back(self):
-        self.table([0, .25, .5])
+        self.cartesian_path([[0, 0, 0], [.25, 0, 0], [.5, 0, 0]])
         for rows in (['0 0 0 3 ! GAMMA', '.5 0 0 1 ! X'],
                      ['0 0 0 2 ! GAMMA', '1 0 0 1 ! X']):
             self.matdyn(rows)
@@ -157,12 +171,12 @@ class PhononPlotDataTests(unittest.TestCase):
                 self.assertEqual(self.prepare()[1], [])
 
     def test_explicit_q_rows_use_only_supplied_row_labels(self):
-        self.table([0, .25, .5])
+        self.cartesian_path([[0, 0, 0], [.25, 0, 0], [.5, 0, 0]])
         self.matdyn(['0 0 0 ! Gamma', '.25 0 0', '.5 0 0 ! X'], band=False)
         self.assertEqual(self.prepare()[1], [(0., 'Γ'), (.5, 'X')])
 
     def test_unrelated_or_ambiguous_input_is_not_silently_adopted(self):
-        self.table([0, .25, .5])
+        self.cartesian_path([[0, 0, 0], [.25, 0, 0], [.5, 0, 0]])
         rows = ['0 0 0 2 ! Gamma', '.5 0 0 1 ! X']
         wrong = self.matdyn(rows, output='different.freq')
         self.assertEqual(self.prepare()[1], [])
@@ -173,23 +187,25 @@ class PhononPlotDataTests(unittest.TestCase):
         self.assertEqual(self.prepare()[1], [])
 
     def test_scan_input_with_arbitrary_name_and_matching_flfrq(self):
-        self.table([0, .25, .5])
+        self.cartesian_path([[0, 0, 0], [.25, 0, 0], [.5, 0, 0]])
         self.matdyn(['0 0 0 2 ! Gamma', '.5 0 0 1 ! X'], filename='custom interpolation.in')
         self.assertEqual(self.prepare()[1], [(0., 'Γ'), (.5, 'X')])
 
-    def test_crystalline_numeric_vertices_map_by_counts_without_assuming_metric(self):
+    def test_crystalline_numeric_vertices_need_more_than_counts(self):
         self.table([0, .3, .6])
         self.matdyn(['0 0 0 2 ! Gamma', '.5 0 0 1 ! X'], crystal=True)
-        self.assertEqual(self.prepare()[1], [(0., 'Γ'), (.6, 'X')])
+        _, ticks, notes = self.prepare()
+        self.assertEqual(ticks, [])
+        self.assertTrue(any("缺少配套结构" in note for note in notes))
 
     def test_quoted_flfrq_with_spaces_resolves_from_input_directory(self):
         self.gp = self.root / 'path with spaces.freq.gp'
-        self.table([0, .25, .5])
+        self.cartesian_path([[0, 0, 0], [.25, 0, 0], [.5, 0, 0]])
         self.matdyn(['0 0 0 2 ! Gamma', '.5 0 0 1 ! X'], output='path with spaces.freq')
         self.assertEqual(self.prepare()[1], [(0., 'Γ'), (.5, 'X')])
 
     def test_readtau_or_dos_inputs_do_not_get_misread_as_path_vertices(self):
-        self.table([0, .25, .5])
+        self.cartesian_path([[0, 0, 0], [.25, 0, 0], [.5, 0, 0]])
         path = self.matdyn(['0 0 0 2 ! Gamma', '.5 0 0 1 ! X'])
         original = path.read_text()
         for setting in ('readtau=.true.', 'dos=.true.'):
@@ -201,7 +217,7 @@ class PhononPlotDataTests(unittest.TestCase):
                 self.assertTrue(any(setting in note for note in notes))
 
     def test_invalid_json_uses_matching_matdyn_instead(self):
-        self.table([0, .25, .5])
+        self.cartesian_path([[0, 0, 0], [.25, 0, 0], [.5, 0, 0]])
         (self.root / 'sample.path.json').write_text('{ not JSON }')
         self.matdyn(['0 0 0 2 ! Gamma', '.5 0 0 1 ! X'])
         segments, ticks, notes = self.prepare()
@@ -209,7 +225,8 @@ class PhononPlotDataTests(unittest.TestCase):
         self.assertTrue(any('未采用' in note for note in notes))
 
     def test_explicit_matdyn_overrides_automatic_json(self):
-        metadata, _, _, _ = self.metadata()
+        _, _, points, modes = self.metadata()
+        self.frequency_file(points, modes)
         path = self.matdyn(['0 0 0 ! A', '.5 0 0 ! B', '.1 .1 .1 ! C',
                             '0 .5 0 ! D', '0 0 0 ! E'], band=False)
         segments, ticks, notes = self.prepare(matdyn_file=path)
@@ -233,8 +250,9 @@ class PhononPlotDataTests(unittest.TestCase):
         _, path, points, modes = self.metadata()
         freq = self.frequency_file(points, modes)
         from qbox.postprocess.phonon_plot_data import prepare_plot
-        segments, ticks, _ = prepare_plot(freq, path_file=path)
-        self.assertEqual(ticks, [(0., 'Γ'), (1., 'X|Y'), (2., 'Γ')])
+        segments, ticks, notes = prepare_plot(freq, path_file=path)
+        self.assertEqual(ticks, [])
+        self.assertTrue(any('未采用高对称点' in note for note in notes))
         self.assertEqual([len(x) for x, _ in segments], [2, 2])
 
     def test_manual_rows_override_auto_metadata_and_retain_every_original_row(self):
@@ -247,7 +265,7 @@ class PhononPlotDataTests(unittest.TestCase):
         self.assertTrue(any('手动' in note for note in notes))
 
     def test_manual_rows_validate_original_one_based_indices(self):
-        self.table([0, .25, .5])
+        self.cartesian_path([[0, 0, 0], [.25, 0, 0], [.5, 0, 0]])
         for options in ({'tick_rows': {0: 'X'}}, {'break_rows': [4]}, {'break_rows': [1]},
                         {'tick_rows': {True: 'X'}}, {'tick_rows': {2: ''}}):
             with self.subTest(options=options), self.assertRaises(ValueError):
@@ -259,7 +277,7 @@ class PhononPlotDataTests(unittest.TestCase):
         return path
 
     def test_explicit_path_annotations_recover_disconnected_segments_without_json(self):
-        self.table([0, .25, .5, .5 + 2**-.5, .75 + 2**-.5, 1 + 2**-.5])
+        self.cartesian_path([[0, 0, 0], [.25, 0, 0], [.5, 0, 0], [0, .5, 0], [.25, .5, 0], [.5, .5, 0]])
         self.annotated_matdyn(['0 0 0 ! Gamma qbox:start', '.25 0 0', '.5 0 0 ! X qbox:end',
                                '0 .5 0 ! Y qbox:start', '.25 .5 0', '.5 .5 0 ! M qbox:end'])
         segments, ticks, _ = self.prepare()
@@ -275,21 +293,21 @@ class PhononPlotDataTests(unittest.TestCase):
         self.annotated_matdyn(['0 0 0 ! Gamma qbox:start', '.25 0 0 ! X qbox:end',
                                '0 0 0 ! qbox:guard', '0 0 0 ! Gamma qbox:start',
                                '0 .5 0 ! Y qbox:end'])
-        segments, ticks, _ = self.prepare()
+        segments, ticks, notes = self.prepare()
         self.assertEqual([x.tolist() for x, _ in segments], [[0., .25], [.25, .75]])
         self.assertEqual([values[0, 0] for _, values in segments], [1, 10])
         self.assertFalse(any(np.any(values == 999) for _, values in segments))
         self.assertEqual(ticks, [(0., 'Γ'), (.25, 'X|Γ'), (.75, 'Y')])
 
     def test_annotation_endpoints_allow_empty_labels(self):
-        self.table([0, .25, .5])
+        self.cartesian_path([[0, 0, 0], [.25, 0, 0], [.5, 0, 0]])
         self.annotated_matdyn(['0 0 0 ! qbox:start', '.25 0 0', '.5 0 0 ! qbox:end'])
         segments, ticks, _ = self.prepare()
         self.assertEqual(len(segments), 1)
         self.assertEqual(ticks, [])
 
     def test_two_gamma_limits_at_one_boundary_keep_distinct_mode_values(self):
-        self.table([0, .5, .5, 1], [[1, 2, 3], [10, 20, 30], [40, 50, 60], [7, 8, 9]])
+        self.cartesian_path([[.5, 0, 0], [0, 0, 0], [0, 0, 0], [0, .5, 0]], [[1, 2, 3], [10, 20, 30], [40, 50, 60], [7, 8, 9]])
         self.annotated_matdyn(['.5 0 0 ! X qbox:start', '0 0 0 ! Gamma qbox:end',
                                '0 0 0 ! Gamma qbox:start', '0 .5 0 ! Y qbox:end'])
         segments, ticks, _ = self.prepare()
@@ -298,7 +316,7 @@ class PhononPlotDataTests(unittest.TestCase):
         self.assertEqual(ticks, [(0., 'X'), (.5, 'Γ'), (1., 'Y')])
 
     def test_ambiguous_protocol_input_requires_selection_to_avoid_plotting_guards(self):
-        self.table([0, .25, .5])
+        self.cartesian_path([[0, 0, 0], [.25, 0, 0], [.5, 0, 0]])
         path = self.annotated_matdyn(['0 0 0 ! qbox:start', '.25 0 0', '.5 0 0 ! qbox:end'])
         self.matdyn(['0 0 0', '.25 0 0', '.5 0 0'], band=False, filename='another.in')
         with self.assertRaisesRegex(ValueError, '明确选择'):
@@ -314,7 +332,7 @@ class PhononPlotDataTests(unittest.TestCase):
             self.prepare()
 
     def test_bad_reserved_protocol_cannot_fall_back_and_plot_guard_rows(self):
-        self.table([0, .25, .5])
+        self.cartesian_path([[0, 0, 0], [.25, 0, 0], [.5, 0, 0]])
         cases = [(['0 0 0 ! Gamma qbox:start', '.25 0 0', '.5 0 0 ! X'], 'qbox:path-v1'),
                  (['0 0 0 ! Gamma', '.25 0 0', '.5 0 0 ! X qbox:end'], 'qbox:path-v1'),
                  (['0 0 0 ! qbox:start qbox:end', '.25 0 0', '.5 0 0 ! X qbox:end'], 'qbox:path-v1'),
@@ -330,7 +348,7 @@ class PhononPlotDataTests(unittest.TestCase):
                     self.prepare(**kwargs)
 
     def test_annotation_protocol_cannot_be_used_for_band_interpolation(self):
-        self.table([0, .25, .5])
+        self.cartesian_path([[0, 0, 0], [.25, 0, 0], [.5, 0, 0]])
         self.annotated_matdyn(['0 0 0 2 ! Gamma qbox:start', '.5 0 0 1 ! X qbox:end'], band=True)
         with self.assertRaises(ValueError):
             self.prepare()

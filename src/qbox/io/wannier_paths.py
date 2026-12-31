@@ -8,6 +8,8 @@ import math
 import re
 from typing import Any, Iterable
 
+from .lattice_math import determinant
+
 
 @dataclass(frozen=True)
 class Segment:
@@ -138,8 +140,7 @@ def automatic_path(cell, positions, species, magnetic=False, with_time_reversal=
     species = tuple(species)
     if len(cell) != 3 or not positions or len(positions) != len(species):
         raise ValueError('automatic path requires a 3x3 cell and matching atoms/species')
-    a,b,c = cell
-    det = a[0]*(b[1]*c[2]-b[2]*c[1])-a[1]*(b[0]*c[2]-b[2]*c[0])+a[2]*(b[0]*c[1]-b[1]*c[0])
+    det = determinant(cell)
     if abs(det) < 1e-12:
         raise ValueError('automatic path cell is singular')
     if with_time_reversal is None:

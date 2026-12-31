@@ -6,13 +6,13 @@ def main(argv=None):
     _argv = [__file__, *(sys.argv[1:] if argv is None else argv)]
     mode, infile, outfile = _argv[1], _argv[2], _argv[3]
     from qbox.io.cif_structure import (atomic_output, load_ordered_cif, validate_geometry,
-                                       check_conversion, poscar_has_species_labels)
+                                       check_conversion, poscar_requires_ordered_reader)
     if mode == 'cif2vasp':
         from qbox.io.convert_basic import main as convert
         return convert([mode, infile, outfile])
     if mode != 'vasp2cif':
         raise ValueError('unknown conversion mode')
-    if poscar_has_species_labels(infile):
+    if poscar_requires_ordered_reader(infile):
         from qbox.io.convert_basic import main as convert
         return convert([mode, infile, outfile])
     from pymatgen.core import Structure

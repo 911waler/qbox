@@ -18,11 +18,10 @@ function qe_ask_recalculate_completed (){
 	local calc_prefix has_completed
 	calc_prefix="$1"
 	has_completed=0
-	qe_output_success_for_prefix scf.out "$calc_prefix" && has_completed=1
-	qe_output_success_for_prefix nscf.out "$calc_prefix" && has_completed=1
-	qe_pdos_output_success "$calc_prefix" && has_completed=1
-	{ qe_pdos_output_success "$calc_prefix" && qe_pdos_clean_success; } && has_completed=1
-	{ qe_pdos_output_success "$calc_prefix" && qe_pdos_sum_success; } && has_completed=1
+	if qe_output_success_for_prefix scf.out "$calc_prefix" ||
+	   qe_output_success_for_prefix nscf.out "$calc_prefix" || qe_pdos_output_success "$calc_prefix"; then
+		has_completed=1
+	fi
 
 	qe_prompt_recalculate_completed "$has_completed" \
 		' 检测到当前目录已有部分 PDOS 流程结果。是否重新计算已完成步骤？'
@@ -73,7 +72,20 @@ function qe_run_stage (){
 	(
 		cd "$_qe_stage_workdir" || exit 1
 		set -o pipefail
-		"${_qe_stage_command_args[@]}" 2>&1 | tee "$_qe_stage_log_file"
+		local rc=0 previous
+		"${_qe_stage_command_args[@]}" 2>&1 | tee "$_qe_stage_log_file" || rc=$?
+		# Small projection matrices can be smaller than QE's default ScaLAPACK grid.
+		# Retry only that failure, retaining the MPI count and the first log.
+		if [ "${_qe_stage_command_args[3]-}" = projwfc.x ] &&
+		   grep -qi 'Error in routine *blk2cyc_zredist' "$_qe_stage_log_file" &&
+		   grep -qi 'nb less than the number of proc' "$_qe_stage_log_file"; then
+			previous="$(mktemp -- "${_qe_stage_log_file}.failed.XXXXXXXX")" || exit 1
+			cp -- "$_qe_stage_log_file" "$previous" || exit 1
+			echo " projwfc.x 的对角化进程网格过大，保持 MPI 进程数，使用 -ndiag 1 重试一次。原日志：$previous" >&2
+			"${_qe_stage_command_args[@]}" -ndiag 1 2>&1 | tee "$_qe_stage_log_file"
+		else
+			exit "$rc"
+		fi
 	) || _qe_stage_exit_status=$?
 	if [ "$_qe_stage_exit_status" -eq 0 ] && "$_qe_stage_success_fn" "${_qe_stage_success_args[@]}"; then
 		printf -v "$_qe_stage_result_name" '%s' success || return 2
@@ -81,6 +93,21 @@ function qe_run_stage (){
 	fi
 	printf -v "$_qe_stage_result_name" '%s' failed || return 2
 	return 1
+}
+
+# status variable, working directory, log, MPI ranks, input, prefix, role, optional SCF log.
+function qe_run_pw_stage (){
+	local _qe_pw_token
+	_qe_pw_token=$(cd "$2" && qbox_python -m qbox.io.pw_checkpoint begin "$5" "$3" "$6" "$7" "${@:8}") || {
+		printf -v "$1" '%s' failed
+		return 1
+	}
+	qe_run_stage "$1" "$2" "$3" qe_finish_pw_stage "$2" "$5" "$3" "$6" "$7" "$_qe_pw_token" -- \
+		mpirun -np "$4" pw.x -in "$5"
+}
+
+function qe_finish_pw_stage (){
+	( cd "$1" && qe_output_success "$3" && qbox_python -m qbox.io.pw_checkpoint finish "${@:2}" )
 }
 
 function qe_print_status_line (){

@@ -93,65 +93,9 @@ echo "${atmphon_arry[@]}" >> ${prefix}.ph.in
 
 #-----------Thermodynamic properties of adsorbed molecule-----------
 function qe_phonon_adsorbed_thermo (){
-	: > "${prefix}.shm"
- 
-echo ' 吸附分子 Shermo 输入'
-echo
-if [ -z "$fname2" ]; then
-	qe_read_field fname2 " 本功能需要读取 ph.x 输出文件，例如 xxx.ph.out" || return $?
-	while [ -z "$fname2" ]
-	do
-		qe_read_field fname2 "本功能需要读取 ph.x 输出文件，例如 xxx.ph.out" || return $?
-	done
-fi
- 
-#read which atom will be used in the linear response calculation
-ncol=`grep 'Compute atoms' $fname2 |awk '{print NF}'`
-acc=0
-for ((i=3;i<=$ncol;i++))
-do
-        dophonatm[$acc]=`grep 'Compute atoms' $fname2 |awk -v var="$i" '{printf "%d\n",$var}'`
-        acc=$(($acc+1))
-done
- 
-#read which irreducible representations will be calculate
-acc=0
-for ((i=1;i<=$(("${#dophonatm[@]}"*3));i++))
-do
-        domodes[$acc]=`grep 'To be done' $fname2 | awk -v var="$i" 'NR==var{print $2}'`
-        acc=$(($acc+1))
-done
- 
-#record the frequency of irreducible representations to be calculated
-for ((i=0;i<"${#domodes[@]}";i++))
-do
-	adsfreq[$i]=`grep "freq (  "${domodes[$i]}")" $fname2 |awk '{print $8}'`
-done
- 
-#write Shermo input file
-echo '*E' >> ${prefix}.shm
-echo "  Input electronic energy in Hartree unit rather than Ry unit." >> ${prefix}.shm
-echo '*wavenum' >> ${prefix}.shm
-for ((i=0;i<"${#domodes[@]}";i++))
-do
-	echo "${adsfreq[$i]}" >> ${prefix}.shm
-done
-echo "*atoms" >> ${prefix}.shm
-for ((i=0;i<"${#dophonatm[@]}";i++))
-do
-	dophonatmpos=$(($begatmpos+"${dophonatm[$i]}"-1))
-	dophonatmtype=`sed -n "${dophonatmpos}p" $fname1 |awk '{print $1}'`
-	dophonatmcoord=`sed -n "${dophonatmpos}p" $fname1 |awk '{printf "%.9f    %.9f    %.9f\n",$2,$3,$4}'`
-	for ((j=1;j<=86;j++))
-	do
-		if [ "$dophonatmtype" == "${atm[$j]}" ]; then 
-			atmindex=$j
-		fi
-	done
-	echo -e "$dophonatmtype \t"${atmmass[$atmindex]}" \t $dophonatmcoord" >> ${prefix}.shm	
-done
-echo '*elevel' >> ${prefix}.shm
-echo '0.00    1' >> ${prefix}.shm
+    local options=(--thermo adsorbate --source "${fname1:-}")
+    [ -z "${fname2:-}" ] || options+=(--frequency-source "$fname2")
+    qbox_python -m qbox.io.phonon_menu "${options[@]}"
 }
 
 # Write the atomic masses shared by all ph.x inputs. Keep the established
@@ -326,73 +270,7 @@ function qe_frequency_is_positive (){
 
 #-----------Thermodynamic properties of gaseous molecule-----------
 function qe_phonon_gas_thermo (){
-local status last_frequency_line
-local -a gasfreq=()
-echo ' 气相分子 Shermo 输入'
-echo 
- 
-if [ -z "$(ls dynmat.mold 2>/dev/null)" ]; then 
-	echo " The 'dynmat.mold' file does not exist!"
-	exit 1
-fi
- 
-#read frequency from dynmat.mold
-acc=0
-last_frequency_line=`grep -n 'FR-COORD' dynmat.mold |awk -F \: '{print $1}'`
-for ((i=3;i<last_frequency_line;i++))
-do
-	val=`sed -n "${i}p" dynmat.mold`
-	if qe_frequency_is_positive "$val"; then
-		status=0
-	else
-		status=$?
-	fi
-	case "$status" in
-		0)
-			gasfreq[$acc]="$val"
-			acc=$(($acc+1))
-			;;
-		1)
-			;;
-		2)
-			case "$val" in
-				*[0-9][eEdD][+-][0-9]*|*[0-9][eEdD][0-9]*)
-					echo " 错误：频率 '$val' 使用了不支持指数记数法；仅支持普通十进制。" >&2
-					;;
-				*)
-					echo " 错误：频率 '$val' 不是支持的普通十进制形式。" >&2
-					;;
-			esac
-			return 2
-			;;
-	esac
-done
-
-#write Shermo input file
-: > "${prefix}.shm"
-echo '*E' >> ${prefix}.shm
-echo "  Input electronic energy in Hartree unit rather than Ry unit." >> ${prefix}.shm
-echo '*wavenum' >> ${prefix}.shm
-for ((i=0;i<"${#gasfreq[@]}";i++))
-do
-	echo "${gasfreq[$i]}" >> ${prefix}.shm
-done
-echo "*atoms" >> ${prefix}.shm
-for ((i=0;i<"$natm";i++))
-do
-	gasmolpos=$((${begatmpos}+$i))
-	gasatmtype=`sed -n "${gasmolpos}p" $fname1 |awk '{print $1}'`
-	gasatmcoord=`sed -n "${gasmolpos}p" $fname1 |awk '{printf "%.9f    %.9f    %.9f\n",$2,$3,$4}'`
-	for ((j=1;j<=86;j++))
-	do
-		if [ "$gasatmtype" == "${atm[$j]}" ]; then 
-			atmindex=$j
-		fi
-	done
-	echo -e "$gasatmtype \t"${atmmass[$atmindex]}" \t $gasatmcoord" >> ${prefix}.shm	
-done
-echo '*elevel' >> ${prefix}.shm
-echo '0.00    1' >> ${prefix}.shm
+    qbox_python -m qbox.io.phonon_menu --thermo gas --source "${fname1:-}"
 }
 
 #---------Non-polar materials Phonon frequency at gamma-------

@@ -12,6 +12,10 @@ import re
 
 import numpy as np
 
+from qbox.io.matdyn import GP_BRANCHES, read_frequencies, read_gnuplot, uses_wrapped_gp
+from qbox.io.phonon_provenance import matdyn_annotation, matdyn_input
+from qbox.io.qe_values import number
+
 
 class PathAnnotationError(ValueError):
     """An identified qbox path must not fall back to plotting its guard rows."""
@@ -22,27 +26,28 @@ def _label(value):
     return 'Γ' if text.upper() in ('GAMMA', 'Γ', '\\GAMMA', 'GG') else text
 
 
-def _numbers(text):
-    try:
-        values = [float(item.replace('D', 'e').replace('d', 'e')) for item in text.split()]
-    except ValueError:
-        raise ValueError(f'声子数据含非法数值：{text}') from None
-    if not all(np.isfinite(values)):
-        raise ValueError('声子数据含非有限数值。')
-    return values
-
-
-def _read_gp(path):
-    from qbox.io.matdyn import read_gnuplot
-    x, modes, breaks = read_gnuplot(path.read_text(encoding='utf-8-sig'))
+def _read_gp(path, path_file=None):
+    branches = None
+    if path_file is not None and path_file.is_file():
+        try:
+            meta = json.loads(path_file.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            meta = None  # report invalid sidecars in the usual annotation step
+        nat = meta.get('nat') if isinstance(meta, dict) else None
+        if type(nat) is int and 3 * nat > GP_BRANCHES:
+            branches = 3 * nat
+    x, modes, breaks = read_gnuplot(path.read_text(encoding='utf-8-sig'), expected_branches=branches)
     if len(x) < 2:
         raise ValueError('声子色散至少需要两个不同的 q 点；空文件或单点频率不适合绘制色散。')
     return x, modes, breaks
 
 
-def _read_freq(path):
-    from qbox.io.matdyn import read_frequencies
-    points, modes = read_frequencies(path.read_text(encoding='utf-8-sig'))
+def _read_freq(path, path_file=None):
+    text = path.read_text(encoding='utf-8-sig')
+    metadata = None
+    if '****' in text[:256] and path_file is not None and path_file.is_file():
+        metadata = json.loads(path_file.read_text(encoding='utf-8'))
+    points, modes = read_frequencies(text, metadata=metadata)
     if len(points) < 2 or modes.shape[1] % 3:
         raise ValueError('声子色散需要至少两个 q 点以及 3N 个频率分支。')
     x = np.r_[0., np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
@@ -85,7 +90,7 @@ def _companion(freq_file, modes):
     if not freq_file.exists():
         return None
     points, companion_modes, _ = _read_freq(freq_file)
-    if companion_modes.shape != modes.shape or not np.allclose(companion_modes, modes, atol=1.1e-4, rtol=0):
+    if companion_modes.shape != modes.shape or not np.array_equal(companion_modes, modes):
         raise ValueError('同名 .freq 与 .freq.gp 的频率数据不匹配。')
     return points
 
@@ -100,11 +105,56 @@ def _check_axis(x, points):
         raise ValueError('.freq.gp 累计距离与路径 q 坐标不匹配。')
 
 
-def _from_json(path, x, modes, points, freq_file):
-    from qbox.postprocess.phonon_plot import prepare_segments
+def _managed_path(freq_file, path_file, matdyn_file, notes):
+    """A managed product must still match the recorded MATDYN run, even in task 39."""
+    from qbox.io import phonon_workflow as workflow
+    directory = freq_file.resolve().parent
+    if not (directory / workflow.MANIFEST).exists():
+        return None
+    _, data = workflow._read(directory)
+    paths = data['paths']
+    if freq_file.name != paths['matdyn']['freq']:
+        return None
+    if not workflow.check(directory, 'matdyn'):
+        raise PathAnnotationError('本工作流的结构、输入或频率产物已改变，请在任务 40 重新配置或完成计算。')
+    if workflow.finite_q_d3(directory, data):
+        notes.append(workflow.D3_Q_NOTE)
+    metadata = directory / paths['plot']['metadata']
+    if ((path_file is not None and Path(path_file).resolve() != metadata)
+            or (matdyn_file is not None and Path(matdyn_file).resolve() != directory / paths['matdyn']['input'])):
+        raise PathAnnotationError('工作流频率只可绑定本次 MATDYN 的配套路径，或手动指定行号。')
+    return metadata
+
+
+def _from_json(path, x, modes, points, freq_file, *, managed=False, notes=None):
     metadata = json.loads(path.read_text(encoding='utf-8'))
     if not isinstance(metadata, dict):
         raise ValueError('路径元数据必须为 JSON 对象。')
+    bound = 'qbox_path' in metadata or 'structure_sha256' in metadata
+    verified = managed
+    try:
+        if bound and not managed:
+            from qbox.io.phonon_provenance import verify_standalone
+            source = Path(str(freq_file) + '.gp') if points is None else freq_file
+            verified = verify_standalone(metadata, path, freq_file, source)
+        segments, ticks = _json_segments(metadata, x, modes, points, freq_file)
+    except (OSError, ValueError, TypeError, KeyError, IndexError) as error:
+        if bound or managed:
+            raise PathAnnotationError(f'{path.name} 无法确认路径或频率来源：{error}') from error
+        raise
+    if not verified:
+        ticks = []
+        if notes is not None:
+            notes.append('缺少可核验的 SCF、MATDYN、原生 .freq 或力常数记录。仅按元数据分段，未采用高对称点标签。')
+    elif notes is not None:
+        if metadata.get('is_supercell') and metadata.get('dimension') != 1:
+            notes.append('路径标签属于关联原胞，坐标已转换到 SCF 超胞的倒格基底。')
+        notes.extend(f'路径提示：{message}' for message in metadata.get('warnings', []) if isinstance(message, str))
+    return segments, ticks
+
+
+def _json_segments(metadata, x, modes, points, freq_file):
+    from qbox.postprocess.phonon_plot import prepare_segments
     if points is None:
         expected = np.asarray(metadata.get('qpoints_matdyn', metadata.get('qpoints', [])), dtype=float)
         _check_axis(x, expected)
@@ -117,14 +167,7 @@ def _from_json(path, x, modes, points, freq_file):
 
 
 def _input_data(path):
-    # Reuse qbox's quote/comment-aware Fortran namelist parser so a slash or
-    # exclamation mark in a quoted output pathname cannot truncate &INPUT.
-    from qbox.io.wannier_inputs import _parse_namelists
-    text = path.read_text(encoding='utf-8-sig')
-    sections, values, _ = _parse_namelists(text)
-    if 'input' not in values:
-        raise ValueError('MATDYN 输入缺少 &INPUT。')
-    return values['input'], text[sections['input'].end:]
+    return matdyn_input(path.read_text(encoding='utf-8-sig'))
 
 
 def _matches_output(path, settings, freq_file):
@@ -153,37 +196,25 @@ def _find_matdyn(input_path, freq_file, notes):
     return candidates[0] if candidates else None
 
 
-def _comment_label(comment):
-    # Match the electronic-band convention: the first comment token is the
-    # supplied point label, and the remaining tokens can explain the point.
-    fields = comment.split()
-    return _label(fields[0]) if fields and not fields[0].lower().startswith('qbox:') else ''
-
-
-def _qbox_tokens(comment):
-    return [token.lower() for token in comment.split() if token.lower().startswith('qbox:')]
-
-
 def _has_qbox_annotations(tail):
-    return any(_qbox_tokens(line.partition('!')[2]) for line in tail.splitlines())
+    return any(matdyn_annotation(line.partition('!')[2])[1] for line in tail.splitlines())
 
 
-def _annotated_sections(header_comment, comments, band):
-    header = _qbox_tokens(header_comment)
-    markers = [_qbox_tokens(comment) for comment in comments]
-    if not header and not any(markers):
+def _annotated_sections(header_comment, annotations, band):
+    _, header = matdyn_annotation(header_comment)
+    if not header and not any(tokens for _, tokens in annotations):
         return None
     if header != ['qbox:path-v1']:
         raise PathAnnotationError('qbox 路径标记需要唯一且受支持的 qbox:path-v1 版本声明。')
     if band:
         raise PathAnnotationError('qbox:path-v1 仅适用于显式 q 点列表，不能用于插值顶点。')
     sections, guards, start = [], set(), None
-    for row, (tokens, comment) in enumerate(zip(markers, comments)):
+    for row, (label, tokens) in enumerate(annotations):
         if len(tokens) > 1 or any(token not in ('qbox:start', 'qbox:end', 'qbox:guard') for token in tokens):
             raise PathAnnotationError(f'第 {row + 1} 个 q 点含重复、矛盾或未知的 qbox 路径标记。')
         marker = tokens[0] if tokens else None
         if marker == 'qbox:guard':
-            if start is not None or _comment_label(comment):
+            if start is not None or label:
                 raise PathAnnotationError('qbox 保护点不能位于绘图线段内，也不能带高对称点标签。')
             guards.add(row)
         elif marker == 'qbox:start':
@@ -203,7 +234,7 @@ def _annotated_sections(header_comment, comments, band):
 
 
 def _parse_q_rows(tail, band, *, return_annotations=False):
-    lines = [line for line in tail.splitlines() if line.strip() and not line.lstrip().startswith('#')]
+    lines = [line for line in tail.splitlines() if line.strip() and not line.lstrip().startswith(('#', '!'))]
     if not lines:
         raise ValueError('MATDYN 输入没有 q 点列表。')
     count_body, _, header_comment = lines[0].partition('!')
@@ -213,10 +244,11 @@ def _parse_q_rows(tail, band, *, return_annotations=False):
     count = int(count_text)
     if len(lines) - 1 != count:
         raise ValueError('MATDYN q 点行数与声明不匹配。')
-    annotations = _annotated_sections(header_comment, [line.partition('!')[2] for line in lines[1:]], band)
+    rows = [line.partition('!') for line in lines[1:]]
+    comments = [matdyn_annotation(comment) for _, _, comment in rows]
+    annotations = _annotated_sections(header_comment, comments, band)
     points, counts, labels, named = [], [], {}, None
-    for index, line in enumerate(lines[1:]):
-        body, _, comment = line.partition('!')
+    for index, (body, _, _) in enumerate(rows):
         fields = body.split()
         is_named = bool(fields and re.match(r'[A-Za-zΓ]', fields[0]))
         if named is not None and named != is_named:
@@ -230,10 +262,10 @@ def _parse_q_rows(tail, band, *, return_annotations=False):
         else:
             if len(fields) < (4 if band else 3):
                 raise ValueError('MATDYN q 点缺少坐标或插值数。')
-            values = _numbers(' '.join(fields[:3]))
+            values = [number(field, '声子路径 q 坐标') for field in fields[:3]]
             points.append(values)
             count_value = fields[3] if band else '1'
-            label = _comment_label(comment)
+            label = _label(comments[index][0])
             if label:
                 labels[index] = label
         if not re.fullmatch(r'\+?\d+', count_value):
@@ -314,14 +346,19 @@ def _from_matdyn_data(path, freq_file, x, modes, points, raw_breaks, settings, t
     notes = []
     if expanded is not None and not crystal:
         _check_axis(x, expanded)
-        if companion is not None and (companion.shape != expanded.shape or not np.allclose(
-                companion, expanded, atol=2e-6, rtol=0)):
+        if companion is None:
+            # Equal step lengths do not identify the direction, even when
+            # flfrq and the number of rows match the selected MATDYN input.
+            row_labels = {}
+            notes.append('缺少配套原生 .freq，单凭 .freq.gp 累计距离无法核实 Cartesian q 方向，未采用高对称点标签。')
+        elif not np.allclose(companion, expanded, atol=2e-6, rtol=0):
             raise ValueError('MATDYN Cartesian q 坐标与同名 .freq 不匹配。')
     else:
-        notes.append('MATDYN 路径按 flfrq 和插值点数匹配；缺少晶胞信息，未核验晶体坐标或名称顶点的 Cartesian q 坐标。')
+        row_labels = {}
+        notes.append('MATDYN 晶体坐标或名称顶点只有文件名和点数证据，缺少配套结构，未采用高对称点标签。')
     if annotations is not None:
         segments, ticks = _split_annotated(x, modes, annotations, row_labels, raw_breaks)
-        notes.append('按 MATDYN 行尾 qbox 路径标记分段并排除保护点；标签对应原始 q 点行。')
+        notes.append('按 MATDYN 行尾 qbox 路径标记分段并排除保护点。')
     else:
         segments, ticks = _split(x, modes, breaks, row_labels)
     return segments, ticks, notes
@@ -337,15 +374,19 @@ def prepare_plot(input_path, *, path_file=None, matdyn_file=None, tick_rows=None
     """
     input_path = Path(input_path)
     is_gp = input_path.name.lower().endswith('.freq.gp')
+    freq_file = input_path.with_suffix('') if is_gp else input_path
+    notes = []
+    managed_path = _managed_path(freq_file, path_file, matdyn_file, notes)
+    selected_path = managed_path or (Path(path_file) if path_file is not None else freq_file.with_suffix('.path.json'))
+    if is_gp and freq_file.is_file() and uses_wrapped_gp(freq_file, input_path):
+        notes.append(f'分支数超过 .freq.gp 单行上限，采用原生 {freq_file.name} 的坐标和频率。')
+        is_gp = False
     if is_gp:
-        freq_file = input_path.with_suffix('')
-        x, modes, raw_breaks = _read_gp(input_path)
+        x, modes, raw_breaks = _read_gp(input_path, selected_path if not freq_file.is_file() else None)
         points = None
     else:
-        freq_file = input_path
-        points, modes, x = _read_freq(input_path)
+        points, modes, x = _read_freq(freq_file, selected_path)
         raw_breaks = set()
-    notes = []
     if tick_rows is not None or break_rows is not None:
         labels, breaks = {}, set(raw_breaks)
         for row, label in (tick_rows or {}).items():
@@ -357,18 +398,19 @@ def prepare_plot(input_path, *, path_file=None, matdyn_file=None, tick_rows=None
                 raise ValueError('手动断点必须是第 2 行至末行之间的新段首行号。')
             breaks.add(row - 1)
         segments, ticks = _split(x, modes, breaks, labels)
-        return segments, ticks, ['采用手动原始行号设置，替代自动路径元数据；所有频率行均保留。']
-    automatic_path = freq_file.with_suffix('.path.json')
-    selected_path = Path(path_file) if path_file is not None else automatic_path
-    if path_file is not None or (matdyn_file is None and selected_path.exists()):
+        return segments, ticks, notes + ['采用手动原始行号设置，替代自动路径元数据；所有频率行均保留。']
+    if managed_path or path_file is not None or (matdyn_file is None and selected_path.exists()):
         try:
-            segments, ticks = _from_json(selected_path, x, modes, points, freq_file)
+            segments, ticks = _from_json(selected_path, x, modes, points, freq_file,
+                                         managed=bool(managed_path), notes=notes)
+        except PathAnnotationError:
+            raise
         except (OSError, ValueError, TypeError, KeyError, IndexError) as error:
-            if path_file is not None:
+            if managed_path or path_file is not None:
                 raise ValueError(f'路径元数据不可用：{error}') from error
             notes.append(f'未采用 {selected_path.name}：{error}')
         else:
-            return segments, ticks, notes + [f'高对称路径来源：{selected_path.name}']
+            return segments, ticks, notes + [f'路径分段来源：{selected_path.name}']
     selected_input = Path(matdyn_file) if matdyn_file is not None else _find_matdyn(input_path, freq_file, notes)
     if selected_input is not None:
         try:
@@ -380,9 +422,9 @@ def prepare_plot(input_path, *, path_file=None, matdyn_file=None, tick_rows=None
                 raise ValueError(f'MATDYN 路径不可用：{error}') from error
             notes.append(f'未采用 {selected_input.name}：{error}')
         else:
-            more_notes.insert(0, f'高对称路径来源：{selected_input.name}')
+            more_notes.insert(0, f'路径分段来源：{selected_input.name}')
             if not ticks:
-                more_notes.append('MATDYN 输入没有可用的高对称点标签，保留数值横坐标。')
+                more_notes.append('没有可核验的高对称点标签，保留数值横坐标。')
             return segments, ticks, notes + more_notes
     segments, ticks = _split(x, modes, raw_breaks)
     notes.append('没有可靠的高对称点标签；按数据距离绘图，仅在空行及重复或回退的距离处断开。')

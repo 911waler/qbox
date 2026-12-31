@@ -1,105 +1,55 @@
 import argparse
-import re
-import sys
 from pathlib import Path
+import sys
 
 import numpy as np
 
 import matplotlib
 import matplotlib.pyplot as plt
-from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.colors import Normalize, TwoSlopeNorm
+
+from ..io.projection_spectra import read_boxes
+from ..io.projection_provenance import plot_logs
+from ..io.qe_energy import occupation_edges, read_edges, reference as qe_reference
 
 
 def read_fermi(paths):
-    for raw in paths:
-        path = Path(raw)
-        if not path.is_file():
-            continue
-        text = path.read_text(errors="ignore")
-        matches = re.findall(
-            r"the Fermi energy is\s+([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s+ev",
-            text,
-            re.I,
-        )
-        if matches:
-            return float(matches[-1]), path
-    return None, None
-
-
-def read_edges(paths):
-    for raw in paths:
-        path = Path(raw)
-        if not path.is_file():
-            continue
-        text = path.read_text(errors="ignore")
-        matches = re.findall(
-            r"highest occupied,\s*lowest unoccupied level\s*\(ev\):\s*"
-            r"([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s+"
-            r"([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)",
-            text,
-            re.I,
-        )
-        if matches:
-            vbm, cbm = matches[-1]
-            return float(vbm), float(cbm), path
-        parsed = estimate_edges_from_bands(text)
-        if parsed is not None:
-            vbm, cbm = parsed
-            return vbm, cbm, path
-    return None, None, None
+    return qe_reference(paths)[:2]
 
 
 def estimate_edges_from_bands(text):
-    nelec_match = re.search(r"number of electrons\s*=\s*([-+]?\d+(?:\.\d*)?)", text, re.I)
-    if not nelec_match:
-        return None
-    nelec = float(nelec_match.group(1))
-    nocc = int(round(nelec / 2.0))
-    if nocc <= 0:
-        return None
-
-    vbm = None
-    cbm = None
-    for match in re.finditer(r"bands \(ev\):\s*\n((?:\s*[-+0-9.]+(?:\s+[-+0-9.]+)*\s*\n)+)", text, re.I):
-        values = [float(x) for x in re.findall(r"[-+]?\d+\.\d+", match.group(1))]
-        if len(values) <= nocc:
-            continue
-        occ_edge = values[nocc - 1]
-        unocc_edge = values[nocc]
-        vbm = occ_edge if vbm is None else max(vbm, occ_edge)
-        cbm = unocc_edge if cbm is None else min(cbm, unocc_edge)
-
-    if vbm is None or cbm is None:
-        return None
-    return vbm, cbm
+    return occupation_edges(text)
 
 
-def estimate_edge_from_ldos(energy, total, fermi, edge):
-    if fermi is None or total.size == 0:
-        return None
-    finite_total = total[np.isfinite(total)]
-    if finite_total.size == 0:
-        return None
-    max_total = float(np.nanmax(finite_total))
-    if not np.isfinite(max_total) or max_total <= 0:
-        return None
-    threshold = max_total * 1e-3
-    if edge == "cbm":
-        idx = np.where((energy >= fermi) & (total > threshold))[0]
-        return float(energy[idx[0]]) if idx.size else None
-    idx = np.where((energy <= fermi) & (total > threshold))[0]
-    return float(energy[idx[-1]]) if idx.size else None
-
-
-def matlab_parula_colormap():
-    return LinearSegmentedColormap.from_list(
-        "matlab_parula",
-        [
-            "#352a87", "#0f5cdd", "#1481d6", "#06a7c6",
-            "#38b99e", "#92bf73", "#d9ba56", "#f9fb0e",
-        ],
-        N=256,
-    )
+def plot_boxes(ax, energy, ldos):
+    """Draw a spectrum for one box and a spatial map for two or more."""
+    low, high = float(ldos.min()), float(ldos.max())
+    if low == high == 0:
+        raise ValueError("LDOS 数据全为零，请核对能量窗和展宽。")
+    if low < 0:
+        print(f" LDOS 范围 [{low:.6g}, {high:.6g}] states/eV，保留负值。"
+              "冷展宽和 Methfessel–Paxton 展宽可产生负值。", file=sys.stderr)
+    if len(ldos) == 1:
+        ax.plot(energy, ldos[0], color="#0f5caa", linewidth=1.4)
+        if low < 0:
+            ax.axhline(0, color="0.45", linewidth=0.7)
+        ax.set_ylabel("LDOS (states/eV)")
+        ax.set_title("QE LDOS — box 1")
+        return
+    # Draw one cell per measured box/energy, without interpolating between
+    # unrelated boxes or masking weak signals with a fixed lower threshold.
+    if low < 0 < high:
+        cmap, norm = "RdBu_r", TwoSlopeNorm(0, vmin=low, vmax=high)
+        ticks = [low, low/2, 0, high/2, high]
+    else:
+        cmap = "viridis_r" if low < 0 else "viridis"
+        norm = Normalize(vmin=min(0, low), vmax=max(0, high))
+        ticks = None
+    mesh = ax.pcolormesh(energy, np.arange(1, len(ldos) + 1), ldos, shading="nearest",
+                         cmap=cmap, norm=norm, rasterized=True)
+    ax.set_ylabel("LDOS box index")
+    ax.set_title(f"QE LDOS   [{low:.4g}, {high:.4g}] states/eV")
+    ax.figure.colorbar(mesh, ax=ax, ticks=ticks, format="%.4g", label="LDOS (states/eV)")
 
 
 def main(argv=None):
@@ -115,76 +65,61 @@ def main(argv=None):
     if not infile.is_file():
         raise SystemExit(f"找不到 LDOS 数据文件：{infile}")
 
-    data = np.loadtxt(infile, comments="#")
-    if data.ndim == 1:
-        data = data.reshape(1, -1)
-    if data.shape[1] < 4:
-        raise SystemExit("LDOS 数据列数不足：需要 E, tot(E), totldos 和至少一个 box 列。")
+    try:
+        energy, _, ldos = read_boxes(infile)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    if energy.size < 2:
+        raise SystemExit("LDOS 谱至少需要两个能量点，请检查能量窗和 DeltaE。")
 
-    energy = data[:, 0]
-    total = data[:, 2]
-    ldos = data[:, 3:].T
-    total = np.where(np.isfinite(total), total, np.nan)
-    ldos = np.where(np.isfinite(ldos), ldos, np.nan)
-    boxes = np.arange(1, ldos.shape[0] + 1)
-
-    fermi, fermi_path = read_fermi(args.fermi_from)
+    prefix = infile.name.rpartition(".pdos.ldos_boxes")[0] or None
+    if args.zero_reference != "none":
+        try:
+            args.fermi_from = plot_logs(infile, args.fermi_from)
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            raise SystemExit(f"LDOS 来源检查失败：{exc}") from exc
+    vbm = cbm = None
     reference = 0.0
     ref_label = "absolute"
-    vbm, cbm, edge_path = read_edges(args.fermi_from)
+    label = args.zero_reference.upper()
     if args.zero_reference == "fermi":
+        fermi, fermi_path, kind = qe_reference(args.fermi_from, prefix)
         if fermi is None:
-            raise SystemExit("未能读取 Fermi level，无法执行 Fermi 归零。")
+            raise SystemExit("未能确认参考能，请检查 PW 输出或选择绝对能量。")
         reference = fermi
-        ref_label = f"E_F from {fermi_path.name}"
+        label = "FERMI" if kind == "fermi" else kind
+        ref_label = f"{kind} from {fermi_path.name}"
     elif args.zero_reference in {"cbm", "vbm"}:
+        try:
+            vbm, cbm, edge_path = read_edges(args.fermi_from, prefix=prefix)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
         target = cbm if args.zero_reference == "cbm" else vbm
         if target is None:
-            target = estimate_edge_from_ldos(energy, total, fermi, args.zero_reference)
-        if target is None:
-            raise SystemExit(f"未能确定 {args.zero_reference.upper()}，无法归零。")
+            raise SystemExit(f"未能从 PW 输出确认 {label}。展宽后的 LDOS 阈值无法可靠判断带边，请选择其他参考。")
         reference = target
-        ref_label = args.zero_reference.upper() if edge_path is None else f"{args.zero_reference.upper()} from {edge_path.name}"
+        ref_label = f"{label} from {edge_path.name}"
 
     shifted_energy = energy - reference
-
-    positive_ldos = ldos[np.isfinite(ldos) & (ldos > 0)]
-    if positive_ldos.size == 0:
-        raise SystemExit("LDOS 数据没有有限正值；请检查 ldos.in 中是否设置了有限 degauss，并重新运行 projwfc.x。")
-    vmax = float(np.nanmax(positive_ldos))
-    if vmax <= 0.01:
-        levels = np.linspace(0.0, vmax, 80)
-    else:
-        levels = np.linspace(0.01, vmax, 256)
-
-    ldos_cmap = matlab_parula_colormap()
-    ldos_cmap.set_under("white")
-
     fig, ax = plt.subplots(figsize=(7.2, 4.8))
-    contour = ax.contourf(
-        shifted_energy,
-        boxes,
-        ldos,
-        levels=levels,
-        cmap=ldos_cmap,
-        extend="min",
-        antialiased=True,
-    )
-    ax.set_xlabel("Energy (eV)" if args.zero_reference == "none" else f"Energy - {args.zero_reference.upper()} (eV)")
-    ax.set_ylabel("LDOS box index")
-    ax.set_title("QE LDOS")
-    fig.colorbar(contour, ax=ax, label="LDOS")
-    ax.axvline(0.0, color="white", linewidth=0.8, alpha=0.8)
+    try:
+        plot_boxes(ax, shifted_energy, ldos)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    ax.set_xlabel("Energy (eV)" if args.zero_reference == "none" else f"Energy - {label} (eV)")
+    ink = "#333333" if len(ldos) == 1 or ldos.min() < 0 < ldos.max() else "white"
+    if args.zero_reference != "none" and shifted_energy[0] <= 0 <= shifted_energy[-1]:
+        ax.axvline(0.0, color=ink, linewidth=0.8, alpha=0.8)
     if vbm is not None and cbm is not None and cbm > vbm:
-        vbm_shifted = vbm - reference
-        cbm_shifted = cbm - reference
-        ax.axvline(vbm_shifted, color="white", linestyle="--", linewidth=0.8, alpha=0.9)
-        ax.axvline(cbm_shifted, color="white", linestyle="--", linewidth=0.8, alpha=0.9)
-        ymin, ymax = ax.get_ylim()
-        ax.text(vbm_shifted, ymax, " VBM", ha="left", va="top", fontsize=8, color="white")
-        ax.text(cbm_shifted, ymax, " CBM", ha="left", va="top", fontsize=8, color="white")
-    ax.text(0.99, 0.02, ref_label, transform=ax.transAxes, ha="right", va="bottom", fontsize=8, color="white")
-    fig.tight_layout()
+        for edge, title in ((vbm, "VBM"), (cbm, "CBM")):
+            if energy[0] <= edge <= energy[-1]:
+                ax.axvline(edge - reference, color=ink, linestyle="--", linewidth=0.8)
+                ax.text(edge - reference, ax.get_ylim()[1], " " + title, va="top", fontsize=8, color=ink)
+    ax.text(0.99, 0.02, ref_label, transform=ax.transAxes, ha="right", va="bottom", fontsize=8,
+            color="#333333", bbox={"facecolor": "white", "alpha": 0.85, "edgecolor": "none"})
+    fig.text(0.5, 0.015, "For USPP/PAW, QE 7.5 box LDOS excludes augmentation contributions.",
+             ha="center", fontsize=8, color="#444444")
+    fig.tight_layout(rect=(0, 0.045, 1, 1))
 
     output_prefix = args.output_prefix or infile.with_suffix("").name
     png = Path(f"{output_prefix}.png")

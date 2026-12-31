@@ -2,12 +2,11 @@
 # Internal compatibility module; source via legacy/load.sh.
 
 function run_qe_phonon_calculation (){
-    local choice directory file_prefix prepare_status recalculate has_completed=0
-    local index stage stage_status stage_rc=0 invalid_upstream=0 compute_required=0
+    local choice directory file_prefix prepare_status recalculate has_completed=0 info extra_stage q_scope phase_ok
+    local index stage stage_status stage_rc=0 invalid_upstream=0 compute_required=0 all_complete=0
     local scf_processes='' ph_processes='' recommended_processes
-    local stages=(scf ph q2r matdyn plot)
-    local labels=('SCF' 'ph.x' 'q2r.x' 'matdyn.x' '声子谱绘图')
-    local completed=() required=() statuses=(notrun notrun notrun notrun notrun)
+    local stages=(scf) labels=('SCF') programs=(mpirun pw.x ph.x q2r.x matdyn.x)
+    local completed=() statuses=() scf_required=0 ph_required=0
     local source_args=() command_args=()
 
     qe_numbered_menu choice ' 请选择声子计算任务：' ' 请输入 1 或 2。' '声子谱' '返回' || return $?
@@ -26,15 +25,30 @@ function run_qe_phonon_calculation (){
     elif [ "$prepare_status" -ne 0 ]; then
         return "$prepare_status"
     fi
-    file_prefix="$(qbox_python -m qbox.io.phonon_workflow info --directory "$directory")" || return 1
+    info="$(qbox_python -m qbox.io.phonon_workflow info --directory "$directory")" || return 1
+    IFS=$'\t' read -r file_prefix extra_stage q_scope <<< "$info"
     qe_validate_calc_prefix "$file_prefix" || return 1
+    if [ "$extra_stage" = d3hess ]; then
+        stages+=(d3hess)
+        labels+=('d3hess.x')
+    fi
+    stages+=(ph q2r matdyn plot)
+    labels+=('ph.x' 'q2r.x' 'matdyn.x' '声子谱绘图')
 
+    # Checking the final stage validates its entire upstream chain, including
+    # the potentially large D3 Hessian, once for a complete workflow.
+    if qbox_python -m qbox.io.phonon_workflow check --directory "$directory" --stage plot; then
+        all_complete=1
+    fi
     for stage in "${stages[@]}"; do
-        if qbox_python -m qbox.io.phonon_workflow check --directory "$directory" --stage "$stage"; then
+        statuses+=(notrun)
+        if [ "$all_complete" -eq 1 ] || { [ "$invalid_upstream" -eq 0 ] && [ "$stage" != plot ] &&
+            qbox_python -m qbox.io.phonon_workflow check --directory "$directory" --stage "$stage"; }; then
             completed+=(1)
             has_completed=1
         else
             completed+=(0)
+            invalid_upstream=1
         fi
     done
     recalculate="$(qe_prompt_recalculate_completed "$has_completed" \
@@ -44,34 +58,52 @@ function run_qe_phonon_calculation (){
     # for that before asking which MPI process counts will actually be needed.
     for index in "${!stages[@]}"; do
         if [ "$recalculate" = yes ] || [ "${completed[$index]}" -eq 0 ]; then
-            invalid_upstream=1
-        fi
-        required+=("$invalid_upstream")
-        if [ "$index" -lt 4 ] && [ "$invalid_upstream" -eq 1 ]; then
+            case "${stages[$index]}" in
+                scf) scf_required=1 ;;
+                d3hess) programs+=(d3hess.x) ;;
+                ph) ph_required=1 ;;
+                plot) continue ;;
+            esac
             compute_required=1
         fi
     done
+    if [ "$ph_required" -eq 1 ] && [ "$q_scope" = finite-q ]; then
+        qe_menu_read phase_ok ' QE 7.5 的 D3 非 Γ 点傅里叶相位含额外的 alat 因子。' 1 1 \
+            '1) 返回，保留输入（默认）' '2) 已核实所用 ph.x 修正了该相位，继续计算' || return $?
+        if [ "$phase_ok" != 2 ]; then
+            [ -n "${QE_DIRECT_ACTION:-}" ] || qe_request_main_menu
+            return 0
+        fi
+    fi
     if [ "$compute_required" -eq 1 ]; then
-        qe_ensure_runtime_for mpirun pw.x ph.x q2r.x matdyn.x || return 1
+        qe_ensure_runtime_for "${programs[@]}" || return 1
+    fi
+    if [ "$scf_required" -eq 1 ] || [ "$ph_required" -eq 1 ]; then
         local mpi_resources
         mpi_resources="$(qe_mpi_resource_context)"
         recommended_processes="$(cd "$directory" && qe_recommend_pw_threads "$file_prefix" scf)" || return 1
-        if [ "${required[0]}" -eq 1 ]; then
+        if [ "$scf_required" -eq 1 ]; then
             scf_processes="$(qe_prompt_positive_int_default \
                 " 请输入 SCF pw.x 使用的 MPI 进程数。直接回车使用推荐值 ${recommended_processes}。" \
                 "$recommended_processes" "$mpi_resources")" || return $?
         fi
-        if [ "${required[1]}" -eq 1 ]; then
+        if [ "$ph_required" -eq 1 ]; then
             ph_processes="$(qe_prompt_positive_int_default \
                 " 请输入 ph.x 使用的 MPI 进程数。直接回车使用推荐值 ${recommended_processes}。" \
                 "$recommended_processes" "$mpi_resources")" || return $?
         fi
     fi
 
+    # begin verifies the entire skipped chain at the first stage to run.
+    # If everything was complete, recheck once after the user prompt.
+    if [ "$recalculate" = no ] && [ "$all_complete" -eq 1 ] &&
+        ! qbox_python -m qbox.io.phonon_workflow check --directory "$directory" --stage plot; then
+        echo ' 声子计算记录在确认期间发生变化，请重新核对输入和产物。' >&2
+        return 1
+    fi
     for index in "${!stages[@]}"; do
         stage="${stages[$index]}"
-        if [ "$recalculate" = no ] && \
-            qbox_python -m qbox.io.phonon_workflow check --directory "$directory" --stage "$stage"; then
+        if [ "$recalculate" = no ] && [ "${completed[$index]}" -eq 1 ]; then
             statuses[$index]=skipped
             continue
         fi
@@ -82,6 +114,7 @@ function run_qe_phonon_calculation (){
         fi
         case "$stage" in
             scf) command_args=(mpirun -np "$scf_processes" pw.x -in "$file_prefix.scf.in") ;;
+            d3hess) command_args=(d3hess.x -in "$file_prefix.d3hess.in") ;;
             ph) command_args=(mpirun -np "$ph_processes" ph.x -in "$file_prefix.ph.in") ;;
             q2r) command_args=(q2r.x -in "$file_prefix.q2r.in") ;;
             matdyn) command_args=(matdyn.x -in "$file_prefix.matdyn.in") ;;

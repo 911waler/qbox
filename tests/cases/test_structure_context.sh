@@ -120,22 +120,18 @@ test_md_baseline_output_is_stable() {
         pseudolib='SSSP'
         md_time_ps='5'
         md_timestep_fs='0.25'
-        md_fix_bottom='YES'
-        md_use_atomic_velocities='YES'
-        qe_md_pseudo_dir() { printf '%s\n' '/mock/SSSP'; }
-        qe_md_pseudo_file() { printf '%s.UPF\n' "${atm[$1]}"; }
-        default_cutoffs_from_pseudos() { printf '%s\n' '45 400'; }
-        qe_estimate_nelec_from_current_pwin_context() { printf '%s\n' '10'; }
-        # Isolate writer/staging tests from the separately tested UPF validation.
-        qe_validate_selected_species() {
-            QE_VALIDATED_SPECIES_MASS=([1]=1.008 [2]=15.999)
-            QE_VALIDATED_SPECIES_PSEUDO=([1]=H.UPF [2]=O.UPF)
-        }
+        md_fix_bottom='NO'
+        md_use_atomic_velocities='NO'
+        write_water_upfs || exit 1
+        pseudo_dir_by_lib() { printf '%s\n' './mock/SSSP'; }
+        pseudo_file_by_lib() { printf '%s.UPF\n' "${atm[$2]}"; }
+        default_cutoffs_from_pseudos() { echo '45 400'; }
         qe_generate_md_input
     )
     status=$?
     assert_eq 0 "$status" 'baseline MD generation failed' || return 1
     [ -s "$sandbox/water.md.in" ] || { fail 'baseline MD output was not generated'; return 1; }
+    normalize_water_dir "$sandbox/water.md.in" || return 1
     assert_or_update_golden "$expected" "$sandbox/water.md.in" 'baseline MD output changed' || return 1
 }
 

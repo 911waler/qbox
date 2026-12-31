@@ -126,6 +126,25 @@ copy_qbox_runtime() {
 }
 run_test() {
     local name="$1"; shift
-    if ( "$@" ); then printf 'PASS: %s\n' "$name"; else TEST_FAILURES=$((TEST_FAILURES + 1)); fi
+    if ( "$@" ); then printf 'PASS: %s\n' "$name"; else printf 'FAIL: %s\n' "$name" >&2; TEST_FAILURES=$((TEST_FAILURES + 1)); fi
 }
 finish_tests() { [ "$TEST_FAILURES" -eq 0 ]; }
+
+# Minimal UPF headers for input-generation cases. Keep the path relocatable.
+write_water_upfs() {
+    mkdir -p ./mock/SSSP || return 1
+    printf '%s\n' '<UPF><PP_HEADER pseudo_type="NC" element="H" z_valence="1" functional="PBE"/></UPF>' > ./mock/SSSP/H.UPF
+    printf '%s\n' '<UPF><PP_HEADER pseudo_type="NC" element="O" z_valence="6" functional="PBE"/></UPF>' > ./mock/SSSP/O.UPF
+}
+
+normalize_water_dir() {
+    "$QBOX_PYTHON" - "$1" <<'PY'
+from pathlib import Path
+import sys
+path = Path(sys.argv[1]).resolve()
+text = path.read_text()
+for name in (str(path.parent) + '/./mock/SSSP', str(path.parent / 'mock/SSSP')):
+    text = text.replace(name, '/mock/SSSP')
+path.write_text(text)
+PY
+}

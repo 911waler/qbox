@@ -6,39 +6,54 @@ qbox_python -m qbox.postprocess.ldos_plot "$@"
 }
 
 function qe_find_ldos_plot_data_in_dir (){
-	local ldos_dir calc_prefix candidate
-	ldos_dir="$1"
-	calc_prefix="$2"
-	if [ -n "$calc_prefix" ]; then
-		for candidate in "${ldos_dir}/${calc_prefix}.pdos.ldos_boxes.dat" "${ldos_dir}/${calc_prefix}.pdos.ldos_boxes"; do
-			if [ -f "$candidate" ]; then
-				echo "$candidate"
-				return 0
-			fi
-		done
+	local base="$1/$2.pdos.ldos_boxes" choice
+	if [ -s "$base.dat" ] && [ -s "$base" ]; then
+		qe_numbered_menu choice '同一前缀有两份 LDOS 数据，请指定要重绘的文件。' ' 请输入数据文件编号。' \
+			"$base.dat" "$base" '取消' >&2 || return $?
+		case "$choice" in
+			1) echo "$base.dat" ;;
+			2) echo "$base" ;;
+			*) return 125 ;;
+		esac
+	elif [ -s "$base.dat" ]; then
+		echo "$base.dat"
+	elif [ -s "$base" ]; then
+		echo "$base"
+	else
+		echo " 错误：未找到 ${base}(.dat) 数据文件。" >&2
+		return 1
 	fi
-	for candidate in "${ldos_dir}"/*.pdos.ldos_boxes.dat "${ldos_dir}"/*.pdos.ldos_boxes; do
-		if [ -f "$candidate" ]; then
-			echo "$candidate"
-			return 0
-		fi
-	done
-	return 1
+}
+
+function qe_projection_pick_reference (){
+	local kind="$1" data="$2" rows path label choice
+	local -a paths=() labels=()
+	rows="$(qbox_python -m qbox.io.projection_provenance "$kind" references "$data" "${@:3}" "${fermi_from_args[@]}")" || return 1
+	[ "$rows" != verified ] || return 0
+	while IFS=$'\t' read -r path label; do
+		paths+=("$path")
+		labels+=("确认与 $path 配套（$label）")
+	done <<< "$rows"
+	qe_numbered_menu choice "无法确认 $data 的计算来源。请核实后选择配套日志，或返回选择不平移。" \
+		' 请输入日志编号。' '取消' "${labels[@]}" || return $?
+	[[ "$choice" =~ ^[0-9]+$ ]] && (( choice > 1 )) || return 125
+	fermi_from_args=("${paths[choice-2]}")
 }
 
 function redraw_qe_ldos_plot (){
 	local plot_scope ldos_dir calc_prefix ldos_file ldos_zero_reference output_prefix plot_status
-	local fermi_from_args plot_command
+	local plot_command
+	local -a fermi_from_args
 
 	echo
 	echo ' 该功能只重绘已有 LDOS 图，不重新运行 scf/projwfc。'
 	plot_scope=`qe_prompt_plot_data_scope "LDOS 图"` || return $?
 	if [ "$plot_scope" == "calcdir" ]; then
 		ldos_dir="LDOS"
-		fermi_from_args="scf.out nscf.out"
+		fermi_from_args=(nscf.out scf.out)
 	else
 		ldos_dir="."
-		fermi_from_args="scf.out nscf.out ../scf.out ../nscf.out ../../scf.out ../../nscf.out"
+		fermi_from_args=(nscf.out scf.out ../nscf.out ../scf.out ../../nscf.out ../../scf.out)
 	fi
 
 	if [ ! -d "$ldos_dir" ]; then
@@ -48,24 +63,20 @@ function redraw_qe_ldos_plot (){
 	fi
 
 	calc_prefix=`qe_prompt_calc_prefix` || return $?
-	ldos_file=`qe_find_ldos_plot_data_in_dir "$ldos_dir" "$calc_prefix"`
-	if [ -z "$ldos_file" ]; then
-		echo
-		echo " 错误：${ldos_dir} 中未找到 ${calc_prefix}.pdos.ldos_boxes(.dat) 或其他 *.pdos.ldos_boxes 数据文件。"
-		return 1
-	fi
+	ldos_file="$(qe_find_ldos_plot_data_in_dir "$ldos_dir" "$calc_prefix")" || return $?
 
 	ldos_zero_reference=`qe_prompt_energy_reference "LDOS 图"` || return $?
-	output_prefix="${ldos_file%.*}"
-	if [[ "$ldos_file" == *.dat ]]; then
-		output_prefix="${ldos_file%.dat}"
+	if [ "$ldos_zero_reference" = none ]; then
+		fermi_from_args=()
+	else
+		qe_projection_pick_reference ldos "$ldos_file" || return $?
 	fi
-	output_prefix="${output_prefix}_${ldos_zero_reference}"
-	plot_command="qe_embedded_plot_ldos ${ldos_file} --output-prefix ${output_prefix} --zero-reference ${ldos_zero_reference} --fermi-from ${fermi_from_args}"
+	output_prefix="${ldos_file%.*}_${ldos_zero_reference}"
+	plot_command="qe_embedded_plot_ldos ${ldos_file} --output-prefix ${output_prefix} --zero-reference ${ldos_zero_reference} --fermi-from ${fermi_from_args[*]}"
 
 	echo
 	echo " 绘制 LDOS 图：${plot_command}"
-	if qe_embedded_plot_ldos "$ldos_file" --output-prefix "$output_prefix" --zero-reference "$ldos_zero_reference" --fermi-from $fermi_from_args; then
+	if qe_embedded_plot_ldos "$ldos_file" --output-prefix "$output_prefix" --zero-reference "$ldos_zero_reference" --fermi-from "${fermi_from_args[@]}"; then
 		if [ -f "${output_prefix}.png" ] && [ -f "${output_prefix}.pdf" ]; then
 			plot_status="success"
 		else
@@ -87,46 +98,48 @@ function redraw_qe_ldos_plot (){
 }
 
 function qe_ldos_output_success (){
-	local calc_prefix="$1"
+	local calc_prefix="$1" base="LDOS/$1.pdos.ldos_boxes"
 	[ -s LDOS/ldos.out ] || return 1
-	{ grep -q "JOB DONE" LDOS/ldos.out || grep -qi "Writing data to file" LDOS/ldos.out; } || return 1
-	if [ -n "$calc_prefix" ] && [ -f LDOS/ldos.in ]; then
-		qe_pdos_input_matches_prefix LDOS/ldos.in "$calc_prefix" || return 1
+	qe_output_success LDOS/ldos.out || return 1
+	if [ "${2:-}" = fresh ]; then
+		[ -s "$base" ] && [ ! -e "$base.dat" ]
+		return $?
 	fi
-	{ compgen -G "LDOS/*.pdos.ldos_boxes" >/dev/null || compgen -G "LDOS/*.pdos.ldos_boxes.dat" >/dev/null; }
+	[ -s "$base.dat" ] && [ ! -e "$base" ] || return 1
+	qbox_python -m qbox.io.ldos_provenance check "$calc_prefix"
 }
 
 function qe_ldos_plot_success (){
 	local calc_prefix="$1"
 	local zero_reference="$2"
-	[ -f "LDOS/${calc_prefix}.pdos.ldos_boxes_${zero_reference}.png" ] || [ -f "LDOS/${calc_prefix}.pdos.ldos_boxes_${zero_reference}.pdf" ]
+	[ -s "LDOS/${calc_prefix}.pdos.ldos_boxes_${zero_reference}.png" ] && [ -s "LDOS/${calc_prefix}.pdos.ldos_boxes_${zero_reference}.pdf" ]
 }
 
 function qe_clean_ldos_generated_outputs (){
-	local backup file
-	backup="LDOS/previous-$(date +%Y%m%d-%H%M%S).$$"
-	mkdir -p "$backup" || return 1
-	for file in LDOS/ldos.out LDOS/*.proj LDOS/*.pdos.ldos_boxes LDOS/*.pdos.ldos_boxes.dat LDOS/*.pdos.ldos_boxes_*.png LDOS/*.pdos.ldos_boxes_*.pdf LDOS/*.xsf; do
-		[ -f "$file" ] && mv -- "$file" "$backup/" || true
+	local backup file base="LDOS/$1.pdos.ldos_boxes"
+	for file in LDOS/ldos.out "LDOS/$1.proj" "$base" "$base.dat" "LDOS/.$1.pdos.ldos_boxes.dat.qbox.json" \
+		"${base}_"*.png "${base}_"*.pdf "LDOS/$1.pdos.box#"[0-9]*.xsf; do
+		[ -f "$file" ] || continue
+		if [[ "$file" = *.xsf && ! "$file" =~ \.box#[0-9]+\.xsf$ ]]; then continue; fi
+		[ -n "${backup:-}" ] || backup="$(mktemp -d "LDOS/previous-$(date +%Y%m%d-%H%M%S).XXXXXXXX")" || return 1
+		mv -- "$file" "$backup/" || return 1
 	done
 }
 
 function qe_finalize_ldos_boxes_dat (){
-	local file
-	for file in LDOS/*.pdos.ldos_boxes; do
-		if [ -f "$file" ]; then
-			mv "$file" "${file}.dat"
-		fi
-	done
+	local file="LDOS/$1.pdos.ldos_boxes"
+	[ -s "$file" ] && [ ! -e "$file.dat" ] || return 1
+	mv -- "$file" "$file.dat" || return 1
+	qbox_python -m qbox.io.ldos_provenance finish "$1" "$2"
 }
 
 function qe_ask_recalculate_ldos_completed (){
 	local calc_prefix has_completed
 	calc_prefix="$1"
 	has_completed=0
-	qe_output_success_for_prefix scf.out "$calc_prefix" && has_completed=1
-	qe_output_success_for_prefix nscf.out "$calc_prefix" && has_completed=1
-	qe_ldos_output_success "$calc_prefix" && has_completed=1
+	if qe_output_success_for_prefix scf.out "$calc_prefix" || qe_output_success_for_prefix nscf.out "$calc_prefix"; then
+		has_completed=1
+	fi
 
 	qe_prompt_recalculate_completed "$has_completed" \
 		' 检测到当前目录已有部分 LDOS 流程结果。是否重新计算已完成步骤？'
@@ -137,9 +150,9 @@ function run_qe_ldos_calculation (){
 	local scf_input nscf_input ldos_input ldos_file
 	local scf_status nscf_status ldos_status rename_status plot_status
 	local scf_command nscf_command ldos_command rename_command plot_command
-	local old_fname1 old_prefix recalc_completed stage_rc all_ldos_steps_done
+	local recalc_completed stage_rc all_ldos_steps_done projection_changed projection_created
 	local recommended_scf_threads recommended_nscf_threads recommended_projwfc_threads atom_count
-	local ldos_zero_reference output_prefix
+	local ldos_zero_reference output_prefix ldos_token
 
 	echo
 	calc_prefix=`qe_prompt_calc_prefix` || return $?
@@ -148,7 +161,9 @@ function run_qe_ldos_calculation (){
 		return 1
 	fi
 	all_ldos_steps_done=0
-	if [ "$recalc_completed" == "no" ] && qe_output_success_for_prefix scf.out "$calc_prefix" && qe_output_success_for_prefix nscf.out "$calc_prefix" && qe_ldos_output_success "$calc_prefix"; then
+	# Validating the LDOS record also verifies its NSCF checkpoint and parent SCF.
+	if [ "$recalc_completed" == "no" ] && qe_ldos_output_success "$calc_prefix" &&
+		qbox_python -m qbox.io.projection_inputs check LDOS/ldos.in "$calc_prefix.nscf.in" ldos; then
 		all_ldos_steps_done=1
 	fi
 	if [ "$all_ldos_steps_done" != "1" ]; then
@@ -175,15 +190,10 @@ function run_qe_ldos_calculation (){
 	fi
 	ldos_zero_reference=`qe_prompt_energy_reference "LDOS 图"` || return $?
 
-	mkdir -p LDOS
+	mkdir -p LDOS || return 1
 	scf_input="${calc_prefix}.scf.in"
 	nscf_input="${calc_prefix}.nscf.in"
 	ldos_input="LDOS/ldos.in"
-	if [ -f "$ldos_input" ] && ! qe_pdos_input_matches_prefix "$ldos_input" "$calc_prefix"; then
-		echo
-		echo " 检测到 ${ldos_input} 的 prefix 与当前前缀 '${calc_prefix}' 不一致，将重新生成。"
-		rm -f "$ldos_input"
-	fi
 
 	if [ ! -f "$scf_input" ]; then
 		qe_print_input_generation_header "$scf_input" "pw.x / SCF（LDOS）"
@@ -213,36 +223,33 @@ function run_qe_ldos_calculation (){
 		return 1
 	fi
 
-	if [ "$recalc_completed" == "yes" ]; then
-		echo " 将旧的 LDOS 输出移入时间戳备份目录。"
-		qe_clean_ldos_generated_outputs || return 1
-	fi
+	qbox_python -m qbox.io.execution pair "$scf_input" "$nscf_input" nscf || return 1
 
 	if [ "$all_ldos_steps_done" == "1" ]; then
-		scf_command="跳过：已有成功的 scf.out 和 tmp/${calc_prefix}.save"
-		nscf_command="跳过：已有成功的 nscf.out 和 tmp/${calc_prefix}.save"
+		scf_command="跳过：scf.out 和对应保存文件已核实"
+		nscf_command="跳过：nscf.out 和对应保存文件已核实"
 		ldos_command="跳过：已有成功的 LDOS 输出"
 	else
 		scf_command="mpirun -np ${pw_threads} pw.x -in ${scf_input} 2>&1 | tee scf.out"
 		nscf_command="mpirun -np ${nscf_threads} pw.x -in ${nscf_input} 2>&1 | tee nscf.out"
 		ldos_command="cd LDOS && mpirun -np ${projwfc_threads} projwfc.x -in ldos.in 2>&1 | tee ldos.out"
 	fi
-	rename_command="mv LDOS/*.pdos.ldos_boxes LDOS/*.pdos.ldos_boxes.dat"
+	ldos_file="LDOS/$calc_prefix.pdos.ldos_boxes.dat"
+	rename_command="mv ${ldos_file%.dat} $ldos_file"
 
 	echo
-	if [ "$recalc_completed" == "no" ] && qe_output_success_for_prefix scf.out "$calc_prefix"; then
+	if [ "$all_ldos_steps_done" = 1 ] || { [ "$recalc_completed" == "no" ] && qe_output_success_for_prefix scf.out "$calc_prefix"; }; then
 		echo " 跳过 SCF 计算：已有成功的 scf.out。"
 		scf_status="skipped"
 	else
 		echo " 开始 SCF 计算：${scf_command}"
-		qe_run_stage scf_status . scf.out qe_output_success scf.out -- \
-			mpirun -np "$pw_threads" pw.x -in "$scf_input"
+		qe_run_pw_stage scf_status . scf.out "$pw_threads" "$scf_input" "$calc_prefix" scf
 		stage_rc=$?
 		case "$stage_rc" in 0|1) ;; *) return "$stage_rc" ;; esac
 	fi
 
 	echo
-	if [ "$recalc_completed" == "no" ] && qe_output_success_for_prefix nscf.out "$calc_prefix"; then
+	if [ "$all_ldos_steps_done" = 1 ] || { [ "$scf_status" == "skipped" ] && qe_output_success_for_prefix nscf.out "$calc_prefix"; }; then
 		echo " 跳过 NSCF 计算：已有成功的 nscf.out。"
 		nscf_status="skipped"
 	elif [ "$scf_status" == "failed" ]; then
@@ -250,54 +257,43 @@ function run_qe_ldos_calculation (){
 		nscf_status="failed"
 	else
 		echo " 开始 NSCF 计算：${nscf_command}"
-		qe_run_stage nscf_status . nscf.out qe_output_success nscf.out -- \
-			mpirun -np "$nscf_threads" pw.x -in "$nscf_input"
+		qe_run_pw_stage nscf_status . nscf.out "$nscf_threads" "$nscf_input" "$calc_prefix" nscf
 		stage_rc=$?
 		case "$stage_rc" in 0|1) ;; *) return "$stage_rc" ;; esac
 	fi
 
 	if [ "$all_ldos_steps_done" != "1" ] && [ "$nscf_status" != "failed" ]; then
-		if [ "$recalc_completed" == "yes" ] || [ ! -f "$ldos_input" ]; then
-			if [ "$recalc_completed" == "yes" ] && [ -f "$ldos_input" ]; then
-				echo
-				echo " 将根据最新 nscf.out 重新生成 ${ldos_input}。"
-				rm -f "$ldos_input"
-			fi
+		qe_review_old_projection_input projection_created "$ldos_input" "$nscf_input" ldos interactive || return 1
+		if (( projection_created )); then
 			qe_print_input_generation_header "$ldos_input" "projwfc.x / LDOS"
-			old_fname1="$fname1"
-			old_prefix="$prefix"
-			prefix="$calc_prefix"
-			if [ -f "${calc_prefix}.cif" ]; then
-				fname1="${calc_prefix}.cif"
-			fi
-			qe_generate_ldos_input || {
-				fname1="$old_fname1"
-				prefix="$old_prefix"
+			fname1="$nscf_input" prefix="$calc_prefix" qe_generate_ldos_input || {
+				[ "$?" != 125 ] || return 125
 				echo
 				echo ' 错误：LDOS 输入文件生成失败，已停止 LDOS 计算。'
 				return 1
 			}
-			fname1="$old_fname1"
-			prefix="$old_prefix"
+		else
+			qe_refresh_calculation_input projection_changed "$ldos_input" qe_render_projection_input "$nscf_input" ldos || return 1
+			qe_atomic_rewrite LDOS/info_ldos qe_render_ldos_info nscf.out || return 1
 		fi
 	fi
 
-	if [ "$all_ldos_steps_done" != "1" ] && [ "$nscf_status" != "failed" ] && [ ! -f "$ldos_input" ]; then
-		echo
-		echo " 错误：缺少 projwfc.x LDOS 输入文件：$ldos_input"
-		return 1
-	fi
-
 	echo
-	if [ "$recalc_completed" == "no" ] && qe_ldos_output_success "$calc_prefix"; then
+	if [ "$all_ldos_steps_done" = 1 ]; then
+		qe_ldos_output_success "$calc_prefix" || {
+			echo ' 设置期间 LDOS 或上游结果已改变，请重新选择计算。' >&2
+			return 1
+		}
 		echo " 跳过 projwfc.x LDOS 计算：已有成功的 LDOS 输出。"
 		ldos_status="skipped"
 	elif [ "$nscf_status" == "failed" ]; then
 		echo " 跳过 projwfc.x LDOS 计算：NSCF 失败。"
 		ldos_status="failed"
 	else
+		ldos_token="$(qbox_python -m qbox.io.ldos_provenance begin "$calc_prefix")" || return 1
+		qe_clean_ldos_generated_outputs "$calc_prefix" || return 1
 		echo " 开始 projwfc.x LDOS 计算：${ldos_command}"
-		qe_run_stage ldos_status LDOS ldos.out qe_ldos_output_success "$calc_prefix" -- \
+		qe_run_stage ldos_status LDOS ldos.out qe_ldos_output_success "$calc_prefix" fresh -- \
 			mpirun -np "$projwfc_threads" projwfc.x -in ldos.in
 		stage_rc=$?
 		case "$stage_rc" in 0|1) ;; *) return "$stage_rc" ;; esac
@@ -307,23 +303,20 @@ function run_qe_ldos_calculation (){
 	if [ "$ldos_status" == "failed" ]; then
 		echo " 跳过 LDOS 数据重命名：projwfc.x LDOS 失败。"
 		rename_status="failed"
+	elif [ "$ldos_status" == skipped ]; then
+		rename_command="跳过：已有匹配的 $ldos_file"
+		rename_status="skipped"
 	else
 		echo " 整理 LDOS box 数据：${rename_command}"
-		qe_finalize_ldos_boxes_dat
-		if compgen -G "LDOS/*.pdos.ldos_boxes.dat" >/dev/null; then
+		if qe_finalize_ldos_boxes_dat "$calc_prefix" "$ldos_token"; then
 			rename_status="success"
 		else
 			rename_status="failed"
 		fi
 	fi
 
-	ldos_file=`qe_find_ldos_plot_data_in_dir "LDOS" "$calc_prefix"`
-	if [ -n "$ldos_file" ]; then
-		output_prefix="${ldos_file%.dat}_${ldos_zero_reference}"
-	else
-		output_prefix="LDOS/${calc_prefix}.pdos.ldos_boxes_${ldos_zero_reference}"
-	fi
-	plot_command="qe_embedded_plot_ldos ${ldos_file:-LDOS/${calc_prefix}.pdos.ldos_boxes.dat} --output-prefix ${output_prefix} --zero-reference ${ldos_zero_reference} --fermi-from nscf.out scf.out"
+	output_prefix="${ldos_file%.dat}_${ldos_zero_reference}"
+	plot_command="qe_embedded_plot_ldos ${ldos_file} --output-prefix ${output_prefix} --zero-reference ${ldos_zero_reference} --fermi-from nscf.out scf.out"
 
 	echo
 	if [ "$rename_status" == "failed" ]; then

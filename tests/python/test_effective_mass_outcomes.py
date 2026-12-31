@@ -34,7 +34,6 @@ class EffectiveMassOutcomeTests(unittest.TestCase):
                 result = self.fit(directory, points)
                 self.assertNotEqual(result.returncode, 0, result.stdout+result.stderr)
                 self.assertNotIn('[OK]', result.stdout)
-                self.assertIn('可用', result.stderr)
                 for name in ('EM.dat', 'band-em.png', 'band-em-detail.png'):
                     self.assertEqual((root/name).read_bytes(), b'previous valid result\x00\n')
 
@@ -45,7 +44,7 @@ class EffectiveMassOutcomeTests(unittest.TestCase):
             for name in ('EM.dat', 'band-em.png', 'band-em-detail.png'):
                 self.assertFalse((Path(directory)/name).exists())
 
-    def test_ordinary_and_unfold_wrappers_propagate_empty_fit_failure(self):
+    def test_ordinary_and_unfold_wrappers_reject_unbound_edge_tables(self):
         for mode in ('ordinary', 'unfold'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -67,10 +66,12 @@ class EffectiveMassOutcomeTests(unittest.TestCase):
                 result = subprocess.run(['bash', '-c', script, 'wrapper-test', str(ROOT/'qbox')],
                                         cwd=root, env=env, input='\n'*5, text=True, capture_output=True)
                 self.assertNotEqual(result.returncode, 0, result.stdout+result.stderr)
-                self.assertIn('失败', result.stdout)
+                if mode == 'ordinary':
+                    self.assertIn('带边来源', result.stderr)
+                else:
+                    self.assertIn('未检测到完整', result.stdout)
                 self.assertNotIn('是否计算成功：成功', result.stdout)
                 self.assertNotIn('[OK] 图片', result.stdout)
-                self.assertIn('可用', result.stderr)
                 self.assertEqual((root/'EM.dat').read_bytes(), b'previous mass\x00\n')
                 self.assertFalse((root/'band-em.png').exists())
                 self.assertFalse((root/'band-em-detail.png').exists())

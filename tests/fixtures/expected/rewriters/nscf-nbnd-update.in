@@ -8,9 +8,11 @@
  nat = 1,
  ntyp = 1,
  nbnd = 4,
-   occupations     = 'tetrahedra'
-   nosym           = .true.
-   noinv           = .true.
+ occupations = 'smearing',
+ nosym = .false.,
+ noinv = .false.,
+ degauss = 0.01,
+ smearing = 'gauss',
 /
 &ELECTRONS
  conv_thr = 1.0D-8,

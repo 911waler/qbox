@@ -12,9 +12,9 @@
    ntyp            = 2
    ecutwfc         = 35
    ecutrho         = 400
-   occupations     = 'tetrahedra'
-   nosym           = .true.
-   noinv           = .true.
+   occupations     = 'fixed'
+   input_dft       = 'PBE'
+   nbnd            = 12
  /
  &ELECTRONS
    diagonalization = 'david'

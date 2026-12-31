@@ -75,6 +75,11 @@ JOB DONE.
 def fixed_nscf_output():
     text = output(kind='nscf', input_name='nscf.in', fermi='highest occupied, lowest unoccupied level (ev): 1.0 3.0')
     text = text.replace('states= 4', 'states= 6')
+    # Both k points must carry the same occupied rank. Report normalized
+    # occupations as print_ks_energies does, even for a scalar calculation.
+    occ = 'occupation numbers\n 1.0 1.0 1.0 1.0 0.0 0.0\n'
+    text = text.replace('occupation numbers\n 2.0 2.0 0.0 0.0\n', occ)
+    text = text.replace('highest occupied, lowest', occ + 'highest occupied, lowest')
     text = text.replace('-5.0 -1.0 3.0 7.0', '-5.0 -3.0 -1.0 0.0 3.0 7.0')
     text = text.replace('-4.0 0.0 4.0 8.0', '-4.0 -2.0 0.0 1.0 4.0 8.0')
     return text.replace('number of k points= 2', '''number of k points= 2
@@ -251,7 +256,7 @@ class WannierOutputsTests(unittest.TestCase):
 
     def test_explicit_inactive_defaults_do_not_require_companion(self):
         self.source.write_text(SCF.replace("calculation='scf'", "calculation='scf', tefield=.false., dipfield=.false., gate=.false.")
-                                  .replace('ibrav=0', "lda_plus_u=.false., assume_isolated='none', constrained_magnetization='none', tot_magnetization=-1, input_dft='PBE', ibrav=0"))
+                                  .replace('ibrav=0', "lda_plus_u=.false., assume_isolated='none', constrained_magnetization='none', tot_magnetization=-10000, input_dft='PBE', ibrav=0"))
         path = self.write(output(input_name='missing.in'), 'archived.out')
         self.assertEqual(self.read(path)['fermi_energy'], 2.5)
 

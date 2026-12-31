@@ -1,14 +1,18 @@
 """Prepare independent pw.x and projwfc.x inputs for a projected band path."""
 import argparse
+from contextlib import redirect_stdout
+import json
 import math
 from pathlib import Path
 import re
 import sys
 
 from ..terminal_menu import read_text
-from .fatband_soc import PseudoError, band_count, soc_pseudos, spin_variant
+from .band_count import recommended_bands, uses_spinors, with_empty_bands
+from .band_path import k_card, mesh_size, path_vertices
+from .fatband_soc import PseudoError, band_count, cif_pseudos, soc_pseudos, spin_variant
 from .kpath import load_qe_snapshot, reciprocal_lattice_vectors, segment_length_inverse_angstrom
-from .wannier_inputs import parse_namelists, rewrite_namelists
+from .wannier_inputs import _qe_value, parse_namelists, rewrite_namelists
 from .wannier_paths import automatic_path, qe_path_card
 
 
@@ -17,7 +21,7 @@ def parse_options(argv):
     parser.add_argument("source", nargs="?", help="SCF 输入文件或 CIF")
     parser.add_argument("--np", type=int, help="所有步骤的 MPI 进程数")
     parser.add_argument("--soc", choices=("off", "on", "both"), help="关闭、开启或对比 SOC（对比自动含 PDOS）")
-    parser.add_argument("--soc-pseudo-dir", help="按元素匹配全相对论 UPF 的目录，两组共用")
+    parser.add_argument("--soc-pseudo-dir", help="手动指定全相对论 UPF 目录，优先于自动选库，两组共用")
     parser.add_argument("--pdos", action="store_true", help="另算全网格投影，输出 Fatband 和 PDOS 组合图")
     parser.add_argument("--bands", help="从已有 bands 输入中读取 K_POINTS 和 nbnd")
     parser.add_argument("--project", default="", help="逗号分隔的投影组，如 Si:p,C,#2:s（默认按物种和角动量分组）")
@@ -30,62 +34,6 @@ def parse_options(argv):
     if options.plot_only and (options.source or options.np or options.bands or options.pdos or options.soc):
         parser.error("--plot-only 不能与计算参数一起使用")
     return options
-
-
-def k_card(text):
-    """Locate just the K_POINTS rows, preserving labels and trailing QE cards."""
-    lines = text.splitlines(keepends=True)
-    headers = [i for i, line in enumerate(lines) if re.match(r"^\s*K_POINTS\b", line, re.I)]
-    if len(headers) != 1:
-        raise ValueError("输入必须包含一个 K_POINTS 卡片")
-    start, = headers
-    unit = lines[start].partition("!")[0].strip()[8:].strip(" {}()\t").lower()
-    rows = []
-    needed = {"automatic": 1, "gamma": 0}.get(unit)
-    end = start + 1
-    while len(rows) != needed:
-        if end == len(lines):
-            raise ValueError("K_POINTS 卡片不完整")
-        data, _, label = lines[end].partition("!")
-        end += 1
-        if not data.strip():
-            continue
-        if needed is None:
-            needed = 1 + int(data.strip())
-            if needed < 2:
-                raise ValueError("K_POINTS 数量无效")
-        rows.append((data.split(), label.strip()))
-    return "".join(lines[:start]), "".join(lines[start:end]), "".join(lines[end:]), unit, rows
-
-
-def path_vertices(text):
-    """Return expanded path indices, high-symmetry labels and breaks."""
-    _, _, _, unit, rows = k_card(text)
-    if unit not in ("crystal_b", "tpiba_b") or len(rows) < 3:
-        raise ValueError("能带路径需要 K_POINTS crystal_b 或 tpiba_b，至少两个顶点")
-    vertices, breaks, index = [], [], 0
-    for fields, label in rows[1:]:
-        if len(fields) != 4:
-            raise ValueError("能带路径每行需要三个坐标和一个插值点数")
-        steps = int(fields[3])
-        if steps < 0:
-            raise ValueError("路径插值点数不能为负")
-        vertices.append((index, label.split()[0] if label else ""))
-        # qbox's legacy path generator uses 1 between disjoint segments.
-        if (steps == 0 or (steps == 1 and len(vertices) > 1)) and len(vertices) < len(rows) - 1:
-            breaks.append(index)
-        index += max(1, steps)
-    return vertices, breaks
-
-
-def mesh_size(text):
-    _, _, _, unit, rows = k_card(text)
-    if unit != "automatic" or len(rows[0][0]) != 6:
-        raise ValueError("--pdos 需要 SCF 使用 K_POINTS automatic 均匀网格")
-    grid = [int(x) for x in rows[0][0]]
-    if min(grid[:3]) < 1 or any(s not in (0, 1) for s in grid[3:]):
-        raise ValueError("无效的均匀 K 点网格")
-    return math.prod(grid[:3])
 
 
 def automatic_card(source, magnetic):
@@ -106,13 +54,69 @@ def automatic_card(source, magnetic):
     return "\n".join(lines) + "\n"
 
 
-def prepare(directory, source, bands, pdos=False, mode="input", pseudo_dir="", interactive=False):
+def print_cif_pseudos(labels, override, interactive):
+    # Stdout is a private line protocol for the Bash PW input writer.
+    with redirect_stdout(sys.stderr):
+        try:
+            directory, cutoff, matches = cif_pseudos(labels, override)
+        except PseudoError as exc:
+            if not interactive:
+                raise
+            selected = prompt_soc_directory(exc)
+            directory, cutoff, matches = cif_pseudos(labels, selected)
+        print(f" 使用全相对论赝势库：{directory}")
+        if cutoff:
+            print(f" 采用 PseudoDojo normal 建议值，ecutwfc = {cutoff:g} Ry，请检查截断能收敛性。")
+    print(directory)
+    print(f"{cutoff:g}")
+    for element, name in matches:
+        print(element, name)
+
+
+def prompt_soc_directory(exc):
+    print(f" {exc}")
+    selected = read_text(" 请输入每个元素仅含一个全相对论 UPF 的目录：", input_fn=input, cancel="").strip()
+    if not selected:
+        raise exc
+    return selected
+
+
+def _check_discovered_path(source, bands, settings, template, unit):
+    """An automatically found path is meaningful only in the original basis."""
+    if str(template.get("control", {}).get("calculation", "")).lower() != "bands":
+        raise ValueError("缺少可验证的 bands 计算类型")
+    if template["control"].get("prefix", "pwscf") != settings["control"].get("prefix", "pwscf"):
+        raise ValueError("prefix 不一致")
+    cell, sites, labels = load_qe_snapshot(source)
+    other, positions, symbols = load_qe_snapshot(bands)
+    if any(abs(x-y) > 1e-6 for a, b in zip(cell, other) for x, y in zip(a, b)):
+        raise ValueError("晶格基矢不一致")
+    if labels != symbols or any(abs(x-y-round(x-y)) > 1e-6
+                                for a, b in zip(sites, positions) for x, y in zip(a, b)):
+        raise ValueError("原子标签、顺序或位置不一致")
+    left, right = settings["system"], template["system"]
+    for key, default in (("nspin", 1), ("noncolin", False), ("lspinorb", False), ("tot_charge", 0)):
+        if left.get(key, default) != right.get(key, default):
+            raise ValueError(f"{key} 不一致，不能沿用旧路径和 nbnd")
+    if unit == "tpiba_b":
+        from .qe_lattice import alat_angstrom
+        if not math.isclose(alat_angstrom(left, cell), alat_angstrom(right, other), abs_tol=1e-7):
+            raise ValueError("tpiba_b 的 alat 不一致")
+
+
+def prepare(directory, source, bands, pdos=False, mode="input", pseudo_dir="", interactive=False,
+            auto_bands=False):
+    from .hubbard import validate_hubbard
     text = source.read_text(encoding="utf-8")
+    validate_hubbard(text)
     settings = parse_namelists(text)
     control = settings.get("control", {})
     system = settings.get("system", {})
     if str(control.get("calculation", "scf")).lower() != "scf" or not system:
         raise ValueError("需要 pw.x SCF 输入文件")
+    if any(str(settings.get("electrons", {}).get(key, "")).lower().strip() == "file"
+           for key in ("startingpot", "startingwfc")):
+        raise ValueError("Fatband 使用独立空目录，无法继承 startingpot/startingwfc='file'。请提供可从头计算的 SCF 输入")
     if not control:
         raise ValueError("缺少 &CONTROL")
     prefix = control.get("prefix", "pwscf")
@@ -122,33 +126,52 @@ def prepare(directory, source, bands, pdos=False, mode="input", pseudo_dir="", i
         raise ValueError("暂不支持附加 K 点，请移除 ADDITIONAL_K_POINTS")
     if mode not in ("input", "on", "off", "both"):
         raise ValueError("无效的 SOC 计算模式")
-    if mode in ("both", "on"):
+    if mode in ("both", "on") or (mode == "input" and system.get("lspinorb")):
         try:
             text = soc_pseudos(text, settings, pseudo_dir)
         except PseudoError as exc:
             if not interactive:
                 raise ValueError(f"{exc}。请使用 --soc-pseudo-dir 或 QBOX_SOC_PSEUDO_DIR 指定赝势目录") from exc
-            print(f" {exc}")
-            selected = read_text(" 请输入每个元素仅含一个全相对论 UPF 的目录：", input_fn=input, cancel="").strip()
-            if not selected:
-                raise
-            text = soc_pseudos(text, settings, selected)
+            text = soc_pseudos(text, settings, prompt_soc_directory(exc))
     pdos = pdos or mode == "both"
     # Generate the path once, including any segment breaks, for both variants.
-    template_spinor = system.get("noncolin", False)
+    template_spinor = uses_spinors(system)
     nbnd = None
+    card = None
+    provenance = {"source": "automatic"}
     if bands:
-        template = Path(bands).read_text(encoding="utf-8")
-        card = k_card(template)[1]
-        template_system = parse_namelists(template).get("system", {})
-        nbnd = template_system.get("nbnd")
-        template_spinor = template_system.get("noncolin", template_spinor)
-        print(f" 使用 {bands} 的能带路径和可用的 nbnd。")
-    else:
-        magnetic = system.get("nspin", 1) != 1 or system.get("noncolin", False)
+        try:
+            template = Path(bands).read_text(encoding="utf-8")
+            model = parse_namelists(template)
+            _, candidate, _, unit, _ = k_card(template)
+            path_vertices(candidate)
+            if auto_bands:
+                _check_discovered_path(source, bands, settings, model, unit)
+            count = model.get("system", {}).get("nbnd")
+            if count is not None and (type(count) is not int or count < 1):
+                raise ValueError("模板 nbnd 不是正整数")
+        except (OSError, ValueError) as exc:
+            if not auto_bands:
+                raise
+            print(f" 忽略自动找到的 {bands} 及其 nbnd：{exc}。", file=sys.stderr)
+        else:
+            card, nbnd = candidate, count
+            template_system = model.get("system", {})
+            if "nspin" in template_system or "noncolin" in template_system:
+                template_spinor = uses_spinors(template_system)
+            origin = "matched" if auto_bands else "explicit"
+            provenance = {"source": origin, "template": str(Path(bands).resolve())}
+            print(f" 使用 {bands} 的 {unit} 路径及可用的 nbnd。")
+            if not auto_bands:
+                print(" --bands 是显式模板，坐标按当前 SCF 的倒格基矢或 2π/alat 解释，请确认路径适用。")
+    if card is None:
+        magnetic = system.get("nspin", 1) != 1 or uses_spinors(system)
         card = automatic_card(source, magnetic)
         print(" 使用 SeeK-path 自动生成高对称路径。")
-    path_vertices(card)
+    path_vertices(card, explain_one=True)
+    provenance["band_count_source"] = ("template" if nbnd is not None else
+                                       "scf" if "nbnd" in system else "auto")
+    provenance["unit"] = k_card(card)[3]
     if pdos:
         print(f" PDOS 均匀网格：{mesh_size(text)} 个 K 点。")
     for variant in (("off", "on") if mode == "both" else (mode,)):
@@ -161,7 +184,10 @@ def prepare(directory, source, bands, pdos=False, mode="input", pseudo_dir="", i
             scf, spinor = spin_variant(text, system, variant == "on")
             if count is not None:
                 count = band_count(count, template_spinor, spinor)
+        elif count is not None:
+            count = band_count(count, template_spinor, uses_spinors(system))
         _write_branch(target, scf, control, system, prefix, card, count, pdos)
+        (target / "path_source.json").write_text(json.dumps(provenance, ensure_ascii=False, indent=2) + "\n")
 
 
 def _write_branch(directory, text, control, system, prefix, card, nbnd, pdos):
@@ -183,7 +209,7 @@ def _write_branch(directory, text, control, system, prefix, card, nbnd, pdos):
         # A line path has no tetrahedra. Its eigenvalues use the SCF density.
         updates.setdefault("system", {})["occupations"] = "fixed"
     band_text = rewrite_namelists(before + card.rstrip() + "\n" + after, updates)
-    proj = f"&PROJWFC\n  prefix = '{prefix}',\n  outdir = '{tmp}',\n  lsym = .false.,\n/\n"
+    proj = f"&PROJWFC\n  prefix = '{prefix}',\n  outdir = {_qe_value(str(tmp))},\n  lsym = .false.,\n/\n"
     inputs = {"scf": scf, "bands": band_text, "projwfc": proj}
     if pdos:
         # Sample the full grid without reconstructing orbital or site weights
@@ -194,24 +220,42 @@ def _write_branch(directory, text, control, system, prefix, card, nbnd, pdos):
             "electrons": updates["electrons"],
         })
         inputs["mesh_proj"] = proj
+    from .execution import validate_pair
+    from .electron_count import count_electrons
+    from .pw_compat import check_filling
+    from .ldos_identity import check_save_path
+    check_save_path(prefix, str(tmp))
     for name, content in inputs.items():
         (directory / f"{name}.in").write_text(content, encoding="utf-8")
+    # Fatband runs in its own scratch directory, outside the shared PW runner.
+    # Validate the actual spin variant and its UPFs before any SCF is launched.
+    check_filling(parse_namelists(scf)["system"], count_electrons(scf), scf=True)
+    validate_pair(directory / "scf.in", directory / "bands.in", "bands")
+    if pdos:
+        validate_pair(directory / "scf.in", directory / "mesh.in", "nscf")
 
 
 def complete_nbnd(directory, paired_scalar=None):
     target = directory / "bands.in"
     text = target.read_text()
-    nbnd = parse_namelists(text)["system"].get("nbnd")
-    if nbnd is None:
-        # Use the actual SCF state count, including the spinor case.
-        match = re.search(r"number of Kohn-Sham states\s*=\s*(\d+)", (directory / "scf.out").read_text())
+    system = parse_namelists(text)["system"]
+    nbnd = system.get("nbnd")
+    record = directory / "path_source.json"
+    origin = json.loads(record.read_text()).get("band_count_source") if record.exists() else None
+    if nbnd is None or origin in ("scf", "auto"):
+        # A ground-state basis can contain only occupied states. Keep any
+        # explicit path request, and expand inherited counts for spectroscopy.
+        log = (directory / "scf.out").read_text()
+        match = re.search(r"number of Kohn-Sham states\s*=\s*(\d+)", log)
+        electrons = re.search(r"number of electrons\s*=\s*([0-9.]+)", log)
         if not match:
             raise ValueError("无法从 SCF 获取能带数，请指定 nbnd")
         n = int(match[1])
-        nbnd = max(n + 8, (3 * n + 1) // 2)
+        nbnd = (max(n, recommended_bands(system, float(electrons[1]))) if electrons
+                else with_empty_bands(n, nbnd or 0))
         if paired_scalar:
             scalar = parse_namelists((paired_scalar / "bands.in").read_text())["system"]
-            nbnd = band_count(scalar["nbnd"], scalar.get("noncolin", False), True)
+            nbnd = band_count(scalar["nbnd"], uses_spinors(scalar), True)
             if nbnd < n:
                 raise ValueError("对照组能带数不足，请核对两组电子数")
         target.write_text(rewrite_namelists(text, {"system": {"nbnd": nbnd}}))
@@ -228,9 +272,11 @@ def projection_file(directory):
 
 if __name__ == "__main__":
     try:
-        if sys.argv[1] == "prepare":
+        if sys.argv[1] == "cif-pseudos":
+            print_cif_pseudos(sys.argv[4:], sys.argv[2], sys.argv[3] == "1")
+        elif sys.argv[1] == "prepare":
             prepare(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], sys.argv[5] == "1",
-                    sys.argv[6], sys.argv[7], sys.argv[8] == "1")
+                    sys.argv[6], sys.argv[7], sys.argv[8] == "1", sys.argv[9:10] == ["1"])
         elif sys.argv[1] == "save-mesh":
             directory = Path(sys.argv[2])
             projection_file(directory).rename(directory / "mesh.xml")

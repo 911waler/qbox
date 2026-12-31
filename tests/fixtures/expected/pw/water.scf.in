@@ -13,6 +13,7 @@
    ecutwfc         = 35
    ecutrho         = 400
    occupations     = 'fixed'
+   input_dft       = 'PBE'
  /
  &ELECTRONS
    electron_maxstep = 128

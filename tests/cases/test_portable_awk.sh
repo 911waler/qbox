@@ -20,6 +20,8 @@ test_uppercase_nbnd_and_nat() (
 /
 EOF
 
+    if qe_unfold_read_nbnd cell.scf.in; then fail 'duplicate nbnd accepted'; return 1; fi
+    sed -i '/^  nbnd = 18/d; /^  nat = 7/d' cell.scf.in
     assert_eq 12 "$(qe_unfold_read_nbnd cell.scf.in)" || return 1
     assert_eq 3 "$(qe_estimate_atom_count cell)"
 )
@@ -72,20 +74,15 @@ test_decimal_frequency_contract() (
 
 prepare_gas_thermo_fixture() {
     local sandbox="$1"
-    cat > "$sandbox/dynmat.mold" <<'EOF'
-dynmat header
-frequency header
-0.125
-.5
--0.25
-0.0
-0.0000000000000000000000000000001
-FR-COORD
-EOF
-    cat > "$sandbox/molecule.xyz" <<'EOF'
-H 0 0 0
-O 1.25 -2.5 3
-EOF
+    PYTHONPATH="$TESTS_DIR/python:$PROJECT_ROOT/src" "$QBOX_PYTHON" - "$sandbox" <<'PY'
+from pathlib import Path
+import sys
+from qe_fixture import silicon_modes
+from test_phonon_menu import SCF
+root = Path(sys.argv[1])
+(root / "silicon.scf.in").write_text(SCF)
+silicon_modes(root / "dynmat.mold")
+PY
 }
 
 prepare_bc_failure_path() {
@@ -109,79 +106,42 @@ test_gas_thermo_keeps_decimal_bytes_without_bc() (
     prepare_gas_thermo_fixture "$sandbox" || return 1
     prepare_bc_failure_path "$controlled_bin" || return 1
 
-    cat > "$sandbox/expected.shm" <<'EOF'
-*E
-  Input electronic energy in Hartree unit rather than Ry unit.
-*wavenum
-0.125
-.5
-0.0000000000000000000000000000001
-*atoms
-H 	1.008 	 0.000000000    0.000000000    0.000000000
-O 	15.999 	 1.250000000    -2.500000000    3.000000000
-*elevel
-0.00    1
-EOF
-
     (
-        set -e
-        cd "$sandbox"
-        prefix=water
-        fname1=molecule.xyz
-        natm=2
-        begatmpos=1
+        cd "$sandbox" || exit 1
+        fname1=silicon.scf.in
         export BC_SENTINEL_LOG="$sandbox/bc-called.log"
-        PATH="$controlled_bin"
-        qe_phonon_gas_thermo >stdout.txt 2>&1
-        printf 'completed\n' > completed.txt
-    ) || return 1
-
-    assert_eq "$(base64 "$sandbox/expected.shm")" "$(base64 "$sandbox/water.shm")" \
-        'gas thermochemistry output changed for ordinary decimals' || return 1
-    assert_eq completed "$(cat "$sandbox/completed.txt")" || return 1
-    [ ! -e "$sandbox/bc-called.log" ] || fail 'gas thermochemistry invoked bc'
+        PATH="$controlled_bin:$PATH"
+        qe_phonon_gas_thermo <<< $'\n1\n1\n' >stdout.txt 2>&1 || { cat stdout.txt; exit 1; }
+        grep -Fxq '123.500000' silicon.shm &&
+            ! grep -Fq -- '-0.01' silicon.shm || exit 1
+        [ ! -e bc-called.log ] || fail 'gas thermochemistry invoked bc'
+    )
 )
 
 test_invalid_frequency_preserves_existing_output() (
-    local sandbox value status output
-    for value in 1e-20 invalid; do
+    local sandbox value
+    for value in bad NaN Inf 1e999; do
         sandbox="$(new_sandbox)" || return 1
         prepare_gas_thermo_fixture "$sandbox" || return 1
-        printf 'dynmat header\nfrequency header\n%s\nFR-COORD\n' "$value" \
-            > "$sandbox/dynmat.mold"
-        printf 'existing output\n' > "$sandbox/water.shm"
-
-        if output="$({
-            set -e
-            cd "$sandbox"
-            prefix=water
-            fname1=molecule.xyz
-            natm=2
-            begatmpos=1
-            qe_phonon_gas_thermo
-        } 2>&1)"; then
-            status=0
-        else
-            status=$?
-        fi
-
-        assert_eq 2 "$status" "invalid frequency '$value' returned the wrong status" || return 1
-        assert_eq 'existing output' "$(cat "$sandbox/water.shm")" \
-            "invalid frequency '$value' truncated an existing output" || return 1
-        assert_contains "$output" "$value" "diagnostic omitted invalid frequency '$value'" || return 1
-        case "$value" in
-            1e-20) assert_contains "$output" '不支持指数记数法' \
-                'exponent diagnostic did not state the unsupported form' || return 1 ;;
-            *) assert_contains "$output" '普通十进制' \
-                'invalid-decimal diagnostic did not state the supported form' || return 1 ;;
-        esac
+        (
+            cd "$sandbox" || exit 1
+            sed -i "s/123\\.500000/$value/g" dynmat.out
+            grep -Fq "$value" dynmat.out || exit 1
+            printf 'existing output\n' > silicon.shm
+            fname1=silicon.scf.in
+            if qe_phonon_gas_thermo <<< $'\n1\n1\n' >stdout.txt 2>&1; then
+                fail "accepted invalid frequency $value"
+                exit 1
+            fi
+            assert_eq 'existing output' "$(cat silicon.shm)" || exit 1
+        ) || return 1
     done
 )
 
-run_test 'uppercase nbnd and nat use first uncommented match' test_uppercase_nbnd_and_nat
+run_test 'reject duplicate nbnd and read uppercase settings' test_uppercase_nbnd_and_nat
 run_test 'nbnd miss and nat structure fallback remain stable' test_nbnd_miss_and_nat_structure_fallback
 run_test 'uppercase UPF cutoffs retain numeric conversion' test_uppercase_upf_cutoffs_and_numeric_conversion
 run_test 'ordinary decimal frequency contract' test_decimal_frequency_contract
-run_test 'gas thermochemistry preserves decimal bytes without bc' test_gas_thermo_keeps_decimal_bytes_without_bc
+run_test 'gas thermochemistry uses signed modes without bc' test_gas_thermo_keeps_decimal_bytes_without_bc
 run_test 'invalid frequencies preserve existing output' test_invalid_frequency_preserves_existing_output
 finish_tests

@@ -16,10 +16,10 @@ CELL_PARAMETERS angstrom
 0 0 3
 ATOMIC_SPECIES
 Si1 28.085 Si.upf ! First species label
-Si_down 28.085 Other.upf
+Si2 28.085 Other.upf
 ATOMIC_POSITIONS crystal
 Si1 0 0 0
-Si_down 0.25 0.25 0.25
+Si2 0.25 0.25 0.25
 Si1 0.5 0.5 0.5
 K_POINTS automatic
 4 4 4 0 0 0
@@ -55,7 +55,7 @@ class BasisHelpTests(unittest.TestCase):
         before_files = {str(p.relative_to(self.root)): p.read_bytes()
                         for p in self.root.rglob('*') if p.is_file()}
         text = self.describe()
-        # 2 Si1 atoms x 4 + 1 Si_down atom x 6 - positive charge 2 = 12.
+        # 2 Si1 atoms x 4 + 1 Si2 atom x 6 - positive charge 2 = 12.
         self.assertRegex(text, r'价电子数[：:]\s*12(?=（|\s|$)')
         self.assertRegex(text, r'双占据轨道数参考[：:]\s*6(?=（|\s|$)')
         self.assertIn('空带', text)

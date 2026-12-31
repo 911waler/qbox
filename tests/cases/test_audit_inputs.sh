@@ -6,17 +6,17 @@ source_qbox
 # require the workstation's shared library. Keep their H/O UPFs private.
 sssppath="$TEST_TMP_ROOT/input-pseudos"
 mkdir -p "$sssppath"
-printf '<UPF version="2.0.1"><PP_HEADER element="H" pseudo_type="US" z_valence="1"/></UPF>\n' > "$sssppath/${SSSPlib[1]}"
-printf '<UPF version="2.0.1"><PP_HEADER element="O" pseudo_type="PAW" z_valence="6"/></UPF>\n' > "$sssppath/${SSSPlib[8]}"
+printf '<UPF version="2.0.1"><PP_HEADER element="H" pseudo_type="US" functional="PBE" z_valence="1"/></UPF>\n' > "$sssppath/${SSSPlib[1]}"
+printf '<UPF version="2.0.1"><PP_HEADER element="O" pseudo_type="PAW" functional="PBE" z_valence="6"/></UPF>\n' > "$sssppath/${SSSPlib[8]}"
 
 test_functional_choice_is_stable() {
     local sandbox choice expected
     for choice in 1 2 4 5; do
         sandbox="$(new_sandbox)" || return 1
         cp "$TESTS_DIR/fixtures/structures/water.cif" "$sandbox/water.cif"
-        (set +u; cd "$sandbox" && fname1="$sandbox/water.cif" prefix=water PRESET_RTASK=energy pwin <<< "$(printf '3\n%s\n0\n' "$choice")" >menu.log 2>&1) || { cat "$sandbox/menu.log" >&2; fail "input menu exited before generation"; return 1; }
+        (set +u; cd "$sandbox" && fname1="$sandbox/water.cif" prefix=water PRESET_RTASK=energy pwin <<< "$(printf '3\n%s\n0\n2\n' "$choice")" >menu.log 2>&1) || { cat "$sandbox/menu.log" >&2; fail "input menu exited before generation"; return 1; }
         case "$choice" in
-            1) expected="" ;;
+            1) expected="input_dft       = 'PBE'" ;;
             2) expected="input_dft       = 'pbe0'" ;;
             4) expected="input_dft       = 'hse'" ;;
             5) expected="input_dft       = 'pz'" ;;
@@ -33,7 +33,7 @@ test_removed_functional_choice_retries() {
     local sandbox
     sandbox="$(new_sandbox)" || return 1
     cp "$TESTS_DIR/fixtures/structures/water.cif" "$sandbox/water.cif"
-    (set +u; cd "$sandbox" && fname1="$sandbox/water.cif" prefix=water PRESET_RTASK=energy pwin <<< $'3\n3\n4\n0' >menu.log 2>&1) || { cat "$sandbox/menu.log" >&2; fail "input menu exited before generation"; return 1; }
+    (set +u; cd "$sandbox" && fname1="$sandbox/water.cif" prefix=water PRESET_RTASK=energy pwin <<< $'3\n3\n4\n0\n2' >menu.log 2>&1) || { cat "$sandbox/menu.log" >&2; fail "input menu exited before generation"; return 1; }
     assert_contains "$(cat "$sandbox/menu.log")" '有效' 'removed functional choice silently accepted' || return 1
     assert_contains "$(cat "$sandbox/water.scf.in")" "input_dft       = 'hse'" 'removed choice consumed the next answer as another menu' || return 1
 }
@@ -55,7 +55,7 @@ test_magnetic_menu_rejects_invalid_type_and_starts_fresh() {
         set +u
         cd "$sandbox" || exit 1
         fname1="$sandbox/water.cif" prefix=water PRESET_RTASK=energy
-        pwin <<< $'12\n3\n1 2\n1\n-0.5\nq\n8\n0' >menu.log 2>&1 || { cat menu.log >&2; exit 1; }
+        pwin <<< $'12\n3\n1 2\n1\n-0.5\nq\n8\n0\n2' >menu.log 2>&1 || { cat menu.log >&2; exit 1; }
         assert_contains "$(cat water.scf.in)" 'starting_magnetization(1) = -0.5' || exit 1
         assert_contains "$(cat menu.log)" '有效' || exit 1
         fname1="$sandbox/water.cif" prefix=water
@@ -131,6 +131,7 @@ from pathlib import Path
 import sys
 root, variant = Path(sys.argv[1]), sys.argv[2]
 rows = ['C 0.0 0.0 '+str(i/10) for i in range(31)] + ['Si 1.0 2.0 3.0']
+if variant == 'flags': rows[0] = 'C 0 0 0 0 1 0'
 text = """&CONTROL calculation='relax', prefix='water', outdir='./tmp', nstep=100 /
 &SYSTEM
 ibrav=0
@@ -157,6 +158,7 @@ for name in ('initial with spaces.out', 'final with spaces.out'):
     data = rows[:]
     unit = 'angstrom'
     if name.startswith('final'):
+        data[1] = 'C 0.01 0.0 0.1'
         if variant == 'short': data.pop()
         if variant == 'extra': data.append('Si 0 0 0')
         if variant == 'species': data[0] = 'Si 0 0 0'
@@ -166,7 +168,9 @@ for name in ('initial with spaces.out', 'final with spaces.out'):
         if variant == 'flags': data[0] = 'C 0 0 0 0 1 0'
     end = 'End final coordinates\n'
     if variant == 'incomplete' and name.startswith('final'): end = ''
-    output = 'Begin final coordinates\nATOMIC_POSITIONS ('+unit+')\n'+'\n'.join(data)+'\n'+end
+    output = ('Program PWSCF\nbravais-lattice index = 0\nnumber of atoms/cell = 32\n'
+              'Begin final coordinates\nCELL_PARAMETERS (angstrom)\n10 0 0\n0 10 0\n0 0 10\n'
+              'ATOMIC_POSITIONS ('+unit+')\n'+'\n'.join(data)+'\n'+end+'JOB DONE.\n')
     if variant == 'last_incomplete' and name.startswith('final'):
         output += 'Begin final coordinates\nATOMIC_POSITIONS (angstrom)\nC 0 0 0\n'
     (root/name).write_text(output)

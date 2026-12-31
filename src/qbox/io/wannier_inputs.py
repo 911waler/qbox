@@ -22,83 +22,21 @@ import os
 from pathlib import Path
 import re
 
-from .kmesh import format_qe, format_wannier, validate_grid
+from .lattice_math import determinant as _determinant, fractional as _fractional
+from .kmesh import format_wannier, validate_grid
+from .qe_arrays import assignments, scalar_key
+from .qe_lattice import BOHR_ANGSTROM, alat_angstrom, build_cell
+from .qe_values import (namelist_scalar, integer as _integer, mask as _masked, number as _number,
+                        validate_pseudo_names)
+from .species_validation import validate_labels
 
-BOHR_ANGSTROM = 0.529177210903
-_NUMBER = re.compile(r'^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eEdD][+-]?\d+)?$')
-_ASSIGNMENT = re.compile(r'\b([A-Za-z][A-Za-z0-9_]*(?:\s*\([^()\n]*\))?)\s*=')
 _CARDS = {'CELL_PARAMETERS', 'ATOMIC_SPECIES', 'ATOMIC_POSITIONS', 'K_POINTS',
           'HUBBARD', 'OCCUPATIONS', 'CONSTRAINTS', 'ATOMIC_FORCES', 'SOLVENTS',
           'ADDITIONAL_K_POINTS', 'CLIMBING_IMAGES', 'BEGIN_POSITIONS', 'END_POSITIONS'}
 
 
-def _masked(text, strings=True):
-    """Hide comments and optionally strings, retaining offsets and newlines."""
-    result = list(text)
-    quote = None
-    index = 0
-    while index < len(text):
-        char = text[index]
-        if quote:
-            if strings and char != '\n':
-                result[index] = ' '
-            if char == quote:
-                if index + 1 < len(text) and text[index + 1] == quote:
-                    if strings:
-                        result[index + 1] = ' '
-                    index += 1
-                else:
-                    quote = None
-        elif char in "'\"":
-            quote = char
-            if strings:
-                result[index] = ' '
-        elif char == '!':
-            while index < len(text) and text[index] != '\n':
-                result[index] = ' '
-                index += 1
-            continue
-        index += 1
-    if quote:
-        raise ValueError('unterminated quoted string in QE input')
-    return ''.join(result)
-
-
 def _key(value):
     return re.sub(r'\s+', '', value).lower()
-
-
-def _number(value, name='number'):
-    if isinstance(value, bool) or not _NUMBER.fullmatch(str(value).strip()):
-        raise ValueError(f'{name} must be a finite numeric literal (expressions are unsupported)')
-    result = float(str(value).replace('D', 'e').replace('d', 'e'))
-    if not math.isfinite(result):
-        raise ValueError(f'{name} must be finite')
-    return result
-
-
-def _integer(value, name, minimum=1):
-    if isinstance(value, bool) or not isinstance(value, (int, str)) or not re.fullmatch(r'[+-]?\d+', str(value)):
-        raise ValueError(f'{name} must be an integer >= {minimum}')
-    result = int(value)
-    if result < minimum:
-        raise ValueError(f'{name} must be an integer >= {minimum}')
-    return result
-
-
-def _decode(value):
-    value = value.strip()
-    if len(value) >= 2 and value[0] in "'\"" and value[-1] == value[0]:
-        return value[1:-1].replace(value[0] * 2, value[0])
-    if value.lower() in ('.true.', 'true', '.t.'):
-        return True
-    if value.lower() in ('.false.', 'false', '.f.'):
-        return False
-    if re.fullmatch(r'[+-]?\d+', value):
-        return int(value)
-    if _NUMBER.fullmatch(value):
-        return _number(value)
-    return value
 
 
 def _qe_value(value):
@@ -117,6 +55,7 @@ class _Namelist:
     end: int
     close: int
     spans: dict = field(default_factory=dict)
+    assignments: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -130,7 +69,8 @@ class QEInput:
     _sections: dict = field(repr=False)
 
     def get(self, section, key, default=None):
-        return self.namelists.get(section.lower(), {}).get(_key(key), default)
+        section = section.lower()
+        return self.namelists.get(section, {}).get(scalar_key(section, _key(key)), default)
 
     @property
     def nat(self):
@@ -177,15 +117,26 @@ class QEInput:
             section_name = section_name.lower()
             section = self._sections.get(section_name)
             missing = []
+            repeated = {}
             for name, value in values.items():
-                name = _key(name)
+                name = scalar_key(section_name, _key(name))
                 if section and name in section.spans:
                     # Preserve even the spelling/quotes of unchanged values.
                     if self.get(section_name, name) != value:
                         start, end = section.spans[name]
-                        edits.append((start, end, _qe_value(value)))
+                        if re.match(r'\+?\d+\*', self.text[start:end]):
+                            repeated.setdefault((start, end), {})[name] = _qe_value(value)
+                        else:
+                            edits.append((start, end, _qe_value(value)))
                 else:
                     missing.append(f'  {name} = {_qe_value(value)},\n')
+            # Replacing a whole 3*0 token for a single component would also
+            # modify the other components. Expand just that token, once.
+            for (start, end), replacements in repeated.items():
+                raw = self.text[start:end].partition('*')[2]
+                items = [replacements.get(k, raw) for k, span in section.spans.items()
+                         if span == (start, end)]
+                edits.append((start, end, ', '.join(items)))
             if missing:
                 if section:
                     edits.append((section.close, section.close, '\n' + ''.join(missing)))
@@ -222,13 +173,14 @@ def _parse_namelists(text):
             raise ValueError(f'duplicate QE namelist &{name}')
         section = _Namelist(start, end, close)
         sections[name], values[name] = section, {}
-        matches = list(_ASSIGNMENT.finditer(mask, body, close))
-        for index, assignment in enumerate(matches):
-            key = _key(assignment.group(1))
+        for key, value_start, bound, value in assignments(name, mask, clean, body, close,
+                                                         spans=section.assignments):
             if key in values[name]:
                 raise ValueError(f'duplicate QE setting {name}.{key}')
-            bound = matches[index + 1].start() if index + 1 < len(matches) else close
-            value_start = assignment.end()
+            if value is not None:
+                values[name][key] = value
+                section.spans[key] = value_start, bound
+                continue
             while value_start < bound and clean[value_start].isspace():
                 value_start += 1
             if value_start == bound:
@@ -252,16 +204,10 @@ def _parse_namelists(text):
             value = clean[value_start:value_end].strip()
             if not value:
                 raise ValueError(f'missing QE value for {key}')
-            values[name][key] = _decode(value)
+            values[name][key] = namelist_scalar(value, key, allow_bare=True)
             section.spans[key] = value_start, value_end
         position = end
     return sections, values, clean
-
-
-def _determinant(cell):
-    a, b, c = cell
-    return (a[0] * (b[1]*c[2] - b[2]*c[1]) - a[1] * (b[0]*c[2] - b[2]*c[0])
-            + a[2] * (b[0]*c[1] - b[1]*c[0]))
 
 
 def rewrite_namelists(text, updates):
@@ -277,11 +223,6 @@ def rewrite_namelists(text, updates):
 def parse_namelists(text):
     """Return decoded scalar namelist values without requiring crystal cards."""
     return _parse_namelists(text)[1]
-
-
-def _fractional(position, cell):
-    determinant = _determinant(cell)
-    return tuple(_determinant([position if j == i else cell[j] for j in range(3)]) / determinant for i in range(3))
 
 
 def parse_qe(text):
@@ -308,8 +249,8 @@ def parse_qe(text):
             raise ValueError(f'{key} must be a logical value')
     if system.get('noncolin', False) and system.get('nspin') == 2:
         raise ValueError('nspin=2 conflicts with noncolin=true')
-    if system.get('nspin') == 4 and not system.get('noncolin', False):
-        raise ValueError('nspin=4 requires noncolin=true')
+    if system.get('nspin') == 4:
+        system['noncolin'] = True  # PW/src/input.f90 sets this implicitly.
     if system.get('lspinorb', False) and not system.get('noncolin', False):
         raise ValueError('lspinorb=true requires noncolin=true')
     outside = list(clean)
@@ -355,33 +296,24 @@ def parse_qe(text):
         if name not in cards:
             raise ValueError(f'QE input is missing {name}')
     cell_unit = cards['CELL_PARAMETERS'][2]
-    if cell_unit not in ('angstrom', 'bohr'):
-        raise ValueError('CELL_PARAMETERS supports only angstrom or bohr; alat is unsupported')
-    cell = []
-    for row in data['CELL_PARAMETERS']:
-        tokens = row.split()
-        if len(tokens) != 3:
-            raise ValueError('CELL_PARAMETERS requires three numeric coordinates per row')
-        scale = BOHR_ANGSTROM if cell_unit == 'bohr' else 1.
-        cell.append(tuple(_number(x, 'cell coordinate') * scale for x in tokens))
-    lengths = [math.sqrt(sum(x*x for x in vector)) for vector in cell]
-    if (not all(lengths) or not all(math.isfinite(length) for length in lengths)
-            or not math.isfinite(_determinant(cell))
-            or abs(_determinant(cell)) <= 1e-12 * math.prod(lengths)):
+    cell = list(build_cell(values, [row.split() for row in data['CELL_PARAMETERS']], cell_unit))
+    if abs(_determinant(cell)) <= 1e-12 * math.prod(math.hypot(*row) for row in cell):
         raise ValueError('CELL_PARAMETERS cell is singular')
-    species = []
+    species, pseudo_names = [], []
     for row in data['ATOMIC_SPECIES']:
         tokens = row.split()
-        if len(tokens) < 3 or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', tokens[0]):
+        if len(tokens) != 3 or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', tokens[0]):
             raise ValueError('invalid ATOMIC_SPECIES entry')
         if _number(tokens[1], 'atomic mass') <= 0:
             raise ValueError('atomic mass must be positive')
-        if tokens[0] in species:
-            raise ValueError(f'duplicate species label {tokens[0]}')
         species.append(tokens[0])
+        pseudo_names.append(tokens[2])
+    validate_labels(species)
+    validate_pseudo_names(pseudo_names)
     unit = cards['ATOMIC_POSITIONS'][2]
-    if unit not in ('crystal', 'angstrom', 'bohr'):
-        raise ValueError('ATOMIC_POSITIONS supports only crystal, angstrom or bohr')
+    if unit not in ('crystal', 'angstrom', 'bohr', 'alat', ''):
+        raise ValueError('ATOMIC_POSITIONS requires crystal, angstrom, bohr or alat')
+    scale = {'angstrom': 1., 'bohr': BOHR_ANGSTROM}.get(unit, alat_angstrom(system, cell))
     atoms = []
     for row in data['ATOMIC_POSITIONS']:
         tokens = row.split()
@@ -391,7 +323,6 @@ def parse_qe(text):
             raise ValueError('ATOMIC_POSITIONS movement flags must be 0 or 1')
         position = tuple(_number(x, 'atom coordinate') for x in tokens[1:4])
         if unit != 'crystal':
-            scale = BOHR_ANGSTROM if unit == 'bohr' else 1.
             position = _fractional(tuple(x * scale for x in position), cell)
         if not all(math.isfinite(value) for value in position):
             raise ValueError('converted fractional atom coordinates must be finite')
@@ -401,29 +332,70 @@ def parse_qe(text):
     return QEInput(text, values, cell, atoms, species, cards, sections)
 
 
-def _indices(value, maximum, name):
+def _same_sites(first, second, tolerance, *, species_key=str):
+    """Match periodic sites one-to-one, including reorderings and close neighbours."""
+    if len(first.atoms) != len(second.atoms):
+        return False
+    edges = []
+    for label, point in first.atoms:
+        key = species_key(label)
+        if key is None:
+            return False
+        matches = []
+        for index, (other, position) in enumerate(second.atoms):
+            if key != species_key(other):
+                continue
+            delta = [a - b - round(a - b) for a, b in zip(point, position)]
+            cartesian = [sum(delta[i] * first.cell[i][j] for i in range(3)) for j in range(3)]
+            if math.hypot(*cartesian) <= tolerance:
+                matches.append(index)
+        if not matches:
+            return False
+        edges.append(matches)
+    used = {}
+
+    def assign(index, seen):
+        for target in edges[index]:
+            if target not in seen:
+                seen.add(target)
+                if target not in used or assign(used[target], seen):
+                    used[target] = index
+                    return True
+        return False
+    return all(assign(index, set()) for index in range(len(edges)))
+
+
+def _index_ranges(value, name, maximum=None):
+    """Parse and merge inclusive ranges before expanding or counting them."""
     if value is None or value == '' or value == []:
         return []
     if isinstance(value, str):
-        items = re.split(r'[\s,;]+', value.strip())
-    elif isinstance(value, (tuple, list)):
-        items = value
-    else:
+        value = re.split(r'[\s,;]+', re.sub(r'(?<=\d)\s+([-:])\s+(?=\d)', r'\1', value.strip()))
+    if not isinstance(value, (tuple, list)):
         raise ValueError(f'{name} requires integer indices or ranges')
-    result = set()
-    for item in items:
+    intervals = []
+    for item in value:
         interval = re.fullmatch(r'(\d+)\s*[-:]\s*(\d+)', str(item))
         if interval:
             first, last = map(int, interval.groups())
-            if first > last or first < 1 or last > maximum:
-                raise ValueError(f'{name} range must lie within 1..{maximum}')
-            result.update(range(first, last + 1))
         else:
-            number = _integer(item, name)
-            if number > maximum:
-                raise ValueError(f'{name} index {number} exceeds {maximum}')
-            result.add(number)
-    return sorted(result)
+            first = last = _integer(item, name)
+        if first < 1 or last < first:
+            raise ValueError(f'{name} requires positive, ascending ranges')
+        if maximum is not None and last > maximum:
+            raise ValueError(f'{name} index {last} exceeds {maximum}')
+        intervals.append((first, last))
+    merged = []
+    for first, last in sorted(intervals):
+        if merged and first <= merged[-1][1] + 1:
+            merged[-1] = merged[-1][0], max(last, merged[-1][1])
+        else:
+            merged.append((first, last))
+    return merged
+
+
+def _indices(value, maximum, name):
+    return [i for first, last in _index_ranges(value, name, maximum) for i in range(first, last + 1)]
 
 
 _ORBITALS = {'s': 1, 'p': 3, 'd': 5, 'f': 7, 'sp': 2, 'sp2': 3, 'sp3': 4, 'sp3d': 5, 'sp3d2': 6,
@@ -648,6 +620,25 @@ def _control_paths(qe, run_root, output_dir):
     return control
 
 
+class ReferenceUnavailable(ValueError):
+    """The optional QE path cannot use this model's restart or occupations."""
+
+
+def _check_uhu(qe, root):
+    """PW2WANNIER90 compute_orb does not implement augmentation or Gamma-only data."""
+    from .upf_header import pseudo_kind, read_header
+    from .wannier_basis_help import _upf_paths
+
+    for label, path in _upf_paths(qe, root).items():
+        try:
+            kind = pseudo_kind(read_header(path))
+        except OSError:
+            continue  # Templates may be generated away from the actual UPFs.
+        if kind in ('US', 'PAW'):
+            raise ValueError(f'QE 7.5 的 pw2wannier90 不支持为 {label} 的 {kind} 赝势写 uHu。'
+                             '需要该矩阵的轨道磁化任务请使用模守恒赝势重建模型。')
+
+
 def build_reference(qe, seed, parameters, run_root=None, output_dir=None, spin_channel=None):
     """Generate QE reference bands without constructing or altering a model.
 
@@ -658,6 +649,8 @@ def build_reference(qe, seed, parameters, run_root=None, output_dir=None, spin_c
     omission emits both for a collinear source and one otherwise.
     """
     from .wannier_paths import qe_path_card, qe_band_kpt_card
+    from .wannier_mesh import tetrahedra
+    from .pw_model import check_exchange
     seed = _safe_seed(seed)
     run_root = Path(run_root or Path.cwd()).absolute()
     output_dir = Path(output_dir or Path.cwd()).absolute()
@@ -669,7 +662,14 @@ def build_reference(qe, seed, parameters, run_root=None, output_dir=None, spin_c
     else:
         card = qe_path_card(parameters.get('kpoint_path'), parameters.get('bands_num_points', 100))
     control = {**_control_paths(qe, run_root, output_dir), 'calculation': 'bands'}
-    files = {f'{seed}.bands.in': qe.rewrite({'control': control, 'system': {'nbnd': nbnd}}, card)}
+    if tetrahedra(qe):
+        raise ReferenceUnavailable('QE 7.5 的四面体占据不能用于显式能带路径。请另行选择适用于该体系的路径占据设置。')
+    text = qe.rewrite({'control': control, 'system': {'nbnd': nbnd}}, card)
+    try:
+        check_exchange(qe.text, text, left_root=run_root, right_root=output_dir)
+    except ValueError as exc:
+        raise ReferenceUnavailable(str(exc)) from exc
+    files = {f'{seed}.bands.in': text}
     channels = (spin_channel,) if spin_channel else (('up', 'down') if qe.spin_mode == 'collinear' else (None,))
     for channel in channels:
         basename = f'{seed}_{channel}' if channel and spin_channel is None else seed
@@ -678,6 +678,18 @@ def build_reference(qe, seed, parameters, run_root=None, output_dir=None, spin_c
             fields['spin_component'] = 1 if channel == 'up' else 2
         files[f'{basename}.bands.pp.in'] = '&bands\n' + ''.join(f'  {key} = {_qe_value(value)},\n' for key, value in fields.items()) + '/\n'
     return files
+
+
+def _check_mesh_mode(qe):
+    if 'OCCUPATIONS' in qe.cards or str(qe.get('system', 'occupations', '')).lower() == 'from_input':
+        raise ValueError('explicit OCCUPATIONS depend on the old k mesh and cannot be transferred')
+    if qe.get('system', 'lgcscf', False):
+        raise ValueError('恒化学势 GC-SCF 的电子数需按实际保存数据确认，不支持直接生成 Wannier NSCF')
+    if 'ADDITIONAL_K_POINTS' in qe.cards:
+        raise ValueError('ADDITIONAL_K_POINTS is unsupported for a full Wannier mesh')
+    for key in ('lelfield', 'lberry', 'lorbm', 'lfcp', 'trism', 'lrism'):
+        if qe.get('control', key, False):
+            raise ValueError(f'{key} special SCF mode is unsupported for Wannier NSCF conversion')
 
 
 def build_bundle(source_text, config, source_path=None, run_root=None, output_dir=None):
@@ -722,13 +734,7 @@ def build_bundle(source_text, config, source_path=None, run_root=None, output_di
         raise ValueError('new Wannier input requires an SCF source; relax/vc-relax initial geometry is not a final SCF structure')
     if calculation == 'nscf' and not reused_nscf.get('input'):
         raise ValueError('NSCF 来源须先通过现有网格与计算状态检查。')
-    if 'OCCUPATIONS' in qe.cards or qe.get('system', 'occupations') == 'from_input':
-        raise ValueError('explicit OCCUPATIONS depend on the old k mesh and cannot be transferred')
-    if 'ADDITIONAL_K_POINTS' in qe.cards:
-        raise ValueError('ADDITIONAL_K_POINTS is unsupported for a full Wannier mesh')
-    for key in ('lelfield', 'lberry', 'lfcp', 'lrism'):
-        if qe.get('control', key, False):
-            raise ValueError(f'{key} special SCF mode is unsupported for Wannier NSCF conversion')
+    _check_mesh_mode(qe)
     seed = _safe_seed(config.get('seed'))
     grid = validate_grid(config.get('grid'))
     nbnd = _integer(config.get('nbnd'), 'nbnd')
@@ -749,7 +755,11 @@ def build_bundle(source_text, config, source_path=None, run_root=None, output_di
                              + str(reused_nscf['input'])
                              + f'（网格 {reused_nscf["grid"]}，nbnd={reused_nscf["nbnd"]}）。'
                              + '请在菜单 4、5 沿用已有设置或选择其他来源；不会重写已有 NSCF。')
-        qe = parse_qe(Path(reused_nscf['input']).read_text(encoding='utf-8'))
+        payload = Path(reused_nscf['input']).read_bytes()
+        if hashlib.sha256(payload).hexdigest() != reused_nscf['sha256']:
+            raise ValueError('已有 NSCF 输入在检查后发生变化，请重新选择来源。')
+        qe = parse_qe(payload.decode('utf-8'))
+        _check_mesh_mode(qe)
         qe_run_root = Path(reused_nscf['run_root'])
         config['_qe_kpoints'] = reused_nscf['kpoints']
     else:
@@ -758,7 +768,7 @@ def build_bundle(source_text, config, source_path=None, run_root=None, output_di
     if 'shift_current' in tasks and qe.spin_mode == 'scalar' and qe.get('system', 'occupations', 'fixed') == 'fixed':
         control['verbosity'] = 'high'
     outdir = control['outdir']
-    updates = {'control': control, 'system': dict(nbnd=nbnd, nosym=True, noinv=True)}
+    updates = {'control': control, 'system': dict(nbnd=nbnd)}
     if 'shift_current' in tasks:
         updates['electrons'] = {'diago_full_acc': True}
     warnings = ['Inputs generated; material properties and convergence have not been calculated.',
@@ -773,8 +783,21 @@ def build_bundle(source_text, config, source_path=None, run_root=None, output_di
         path_result = automatic_path(qe.cell, [position for _, position in qe.atoms], [label for label, _ in qe.atoms], magnetic=qe.spin_mode != 'scalar')
         parameters['kpoint_path'] = path_result.segments
         warnings.extend(path_result.warnings)
-    bundle = ({} if reused_nscf.get('input') else
-              {f'{seed}.nscf.in': qe.rewrite(updates, format_qe(grid))})
+    bundle = {}
+    if not reused_nscf.get('input'):
+        from .pw_model import check_exchange, uses_hybrid
+        from .wannier_mesh import nscf_mesh
+        hybrid = uses_hybrid(qe.text, qe.namelists, qe_run_root)
+        if hybrid and qe.nbnd is not None and nbnd < _integer(qe.nbnd, 'SCF nbnd'):
+            raise ValueError('混合泛函 NSCF 的 nbnd 不能小于 SCF 保存的 ACE 带数。')
+        card, points, symmetry = nscf_mesh(qe, grid, hybrid)
+        updates['system'].update(symmetry)
+        if points is not None:
+            config['_qe_kpoints'] = points
+            control['verbosity'] = 'high'
+        nscf = qe.rewrite(updates, card)
+        check_exchange(qe.text, nscf, left_root=qe_run_root, right_root=output_dir)
+        bundle[f'{seed}.nscf.in'] = nscf
     channels = ('up', 'down') if qe.spin_mode == 'collinear' else (None,)
     overrides = config.get('channels') or {}
     if not isinstance(overrides, dict) or set(overrides) - {'up', 'down'}:
@@ -804,13 +827,21 @@ def build_bundle(source_text, config, source_path=None, run_root=None, output_di
         bundle[f'{basename}.win'] = format_new_win(lines, profile.win_lines)
         model_hashes[basename] = hashlib.sha256(_basis(bundle[f'{basename}.win']).encode()).hexdigest()
         bundle[f'{basename}.pw2wan'] = render_pw2wan(qe.prefix, outdir, basename, channel or 'none', profile.pw2_flags)
+    config.pop('reference_warning', None)
+    if any(profile.pw2_flags.get('write_uHu') for profile in profiles):
+        _check_uhu(qe, qe_run_root)
+        warnings.append('QE 7.5 uHu export requires norm-conserving potentials and non-Gamma-only wavefunctions.')
     if 'qe_bands' in tasks:
-        actual_kpoints = parameters.get('band_kpt_text')
-        if actual_kpoints is not None:
-            warnings.append('QE reference uses the actual Wannier band.kpt point list.')
+        try:
+            bundle.update(build_reference(qe, seed, {**parameters, 'nbnd': nbnd}, qe_run_root, output_dir))
+        except ReferenceUnavailable as exc:
+            config['reference_warning'] = f'保留 Wannier 插值，未生成 QE 对照路径。{exc}'
+            warnings.append(config['reference_warning'])
         else:
-            warnings.append('QE crystal_b and Wannier sample common endpoints independently. For pointwise errors, regenerate from actual seed_band.kpt.')
-        bundle.update(build_reference(qe, seed, {**parameters, 'nbnd': nbnd}, qe_run_root, output_dir))
+            if parameters.get('band_kpt_text') is not None:
+                warnings.append('QE reference uses the actual Wannier band.kpt point list.')
+            else:
+                warnings.append('QE crystal_b and Wannier sample common endpoints independently. For pointwise errors, regenerate from actual seed_band.kpt.')
     warnings = list(dict.fromkeys(warnings))
     from .wannier_readme import new_model_lines
     readme = new_model_lines(config, seed=seed, version=version, qe=qe,

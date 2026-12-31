@@ -16,7 +16,7 @@ test_relax_context_is_explicit() {
     context="$sandbox/context.txt"
     qbox_parse_relax_output "$TESTS_DIR/fixtures/postprocess/relax.out" "$context" || return 1
     [ -s "$context" ] || fail 'relax parser did not write a context file'
-    expected=$'source_kind\trelax_output\nibrav\t0\nnormal_exit\tYES\nnat\t3\ncell_unit\tangstrom\natom_unit\tangstrom\ncell_row\t1\t10.000000000\t0.000000000\t0.000000000\ncell_row\t2\t0.000000000\t10.000000000\t0.000000000\ncell_row\t3\t0.000000000\t0.000000000\t10.000000000\natom\t1\tO\t5.000000000\t5.000000000\t5.000000000\natom\t2\tH\t5.570000000\t5.000000000\t5.000000000\natom\t3\tH\t4.810000000\t5.540000000\t5.000000000'
+    expected=$'source_kind\trelax_output\nibrav\t0\nnormal_exit\tYES\nnat\t3\ncell_unit\tangstrom\natom_unit\tangstrom\njob\t1\nframe\t1\ncell_source\tparameters\nposition_unit\tangstrom\nconverged\tNO\ncell_row\t1\t10.0\t0.0\t0.0\ncell_row\t2\t0.0\t10.0\t0.0\ncell_row\t3\t0.0\t0.0\t10.0\natom\t1\tO\t5.0\t5.0\t5.0\natom\t2\tH\t5.57\t5.0\t5.0\natom\t3\tH\t4.81\t5.54\t5.0'
     assert_eq "$expected" "$(cat "$context")" 'relax context schema or values changed' || return 1
     assert_no_postprocess_staging "$sandbox"
 }
@@ -33,7 +33,7 @@ test_relax_parser_uses_last_complete_block() {
         'CELL_PARAMETERS (angstrom)' \
         '10 0 0' '0 10 0' '0 0 10' \
         'ATOMIC_POSITIONS (angstrom)' \
-        'H 1 1 1' 'H 2 2 2' \
+        'O 1 1 1' 'H 2 2 2' \
         'CELL_PARAMETERS (angstrom)' \
         '11 0 0' '0 11 0' '0 0 11' \
         'ATOMIC_POSITIONS (angstrom)' \
@@ -45,8 +45,8 @@ test_relax_parser_uses_last_complete_block() {
     qbox_parse_relax_output "$output" "$context" || return 1
     contents="$(cat "$context")"
     assert_contains "$contents" $'normal_exit\tYES' 'malformed trailing block hid normal termination' || return 1
-    assert_contains "$contents" $'atom\t1\tO\t3\t3\t3' 'parser did not retain the last complete atom block' || return 1
-    assert_not_contains "$contents" $'atom\t1\tC\t9\t9\t9' 'parser accepted an incomplete trailing atom block'
+    assert_contains "$contents" $'atom\t1\tO\t3.0\t3.0\t3.0' 'parser did not retain the last complete atom block' || return 1
+    assert_not_contains "$contents" $'atom\t1\tC\t9.0\t9.0\t9.0' 'parser accepted an incomplete trailing atom block'
 }
 
 test_relax_parser_rejects_unsupported_atom_unit_without_clobbering() {
@@ -105,9 +105,9 @@ test_pw_input_context_is_explicit_and_validated() {
     assert_contains "$contents" $'source_kind\tpw_input' 'PW parser wrote the wrong source kind' || return 1
     assert_contains "$contents" $'normal_exit\tNO' 'PW parser wrote an invalid normal-exit value' || return 1
     assert_contains "$contents" $'atom_unit\tangstrom' 'PW parser did not record the coordinate unit' || return 1
-    assert_contains "$contents" $'atom\t3\tH\t4.810000000\t5.540000000\t5.000000000' 'PW parser lost atom rows' || return 1
+    assert_contains "$contents" $'atom\t3\tH\t4.81\t5.54\t5.0' 'PW parser lost atom rows' || return 1
 
-    sed 's/ATOMIC_POSITIONS angstrom/ATOMIC_POSITIONS alat/' \
+    sed 's/ATOMIC_POSITIONS angstrom/ATOMIC_POSITIONS invalid/' \
         "$TESTS_DIR/fixtures/expected/pw/water.relax.in" >"$invalid"
     qbox_parse_pw_input "$invalid" "$sandbox/invalid-context.txt"
     status=$?
@@ -260,12 +260,12 @@ test_nscf_builder_reconstructs_explicit_output() {
     relax_input="$sandbox/water.relax.in"
     relax_output="$sandbox/water.relax.out"
     nscf="$sandbox/custom-output.in"
-    cp -- "$TESTS_DIR/fixtures/expected/pw/water.relax.in" "$relax_input"
+    cp -- "$TESTS_DIR/fixtures/expected/pw/water.vcrelax.in" "$relax_input"
     printf '%s\n' \
         'Program PWSCF' \
         'bravais-lattice index = 0' \
         'number of atoms/cell = 3' \
-        'number of electrons = 10.00' \
+        'number of electrons = 8.00' 'Begin final coordinates' \
         'CELL_PARAMETERS (angstrom)' \
         '11 0 0' '0 12 0' '0 0 13' \
         'ATOMIC_POSITIONS (angstrom)' \
@@ -278,8 +278,8 @@ test_nscf_builder_reconstructs_explicit_output() {
     assert_contains "$contents" "calculation     = 'nscf'" 'NSCF calculation mode was not set' || return 1
     assert_not_contains "$contents" 'nstep' 'NSCF output retained nstep' || return 1
     assert_contains "$contents" '11.000000000' 'NSCF output did not use the final cell' || return 1
-    assert_contains "$contents" 'O      1.000000000    2.000000000    3.000000000' 'NSCF output did not use final coordinates' || return 1
-    assert_contains "$contents" 'nbnd            = 13' 'NSCF nbnd recommendation changed' || return 1
+    assert_contains "$contents" 'O      1.000000000000    2.000000000000    3.000000000000' 'NSCF output did not use final coordinates' || return 1
+    assert_contains "$contents" 'nbnd            = 12' 'NSCF nbnd recommendation changed' || return 1
     assert_no_postprocess_staging "$sandbox"
 }
 
@@ -289,12 +289,12 @@ test_nscf_builder_rewrites_atom_unit_from_relax_output() {
     relax_input="$sandbox/water.relax.in"
     relax_output="$sandbox/water.relax.out"
     nscf="$sandbox/custom-output.in"
-    cp -- "$TESTS_DIR/fixtures/expected/pw/water.relax.in" "$relax_input"
+    cp -- "$TESTS_DIR/fixtures/expected/pw/water.vcrelax.in" "$relax_input"
     printf '%s\n' \
         'Program PWSCF' \
         'bravais-lattice index = 0' \
         'number of atoms/cell = 3' \
-        'number of electrons = 10.00' \
+        'number of electrons = 8.00' 'Begin final coordinates' \
         'CELL_PARAMETERS (angstrom)' \
         '11 0 0' '0 12 0' '0 0 13' \
         'ATOMIC_POSITIONS (crystal)' \
@@ -308,7 +308,7 @@ test_nscf_builder_rewrites_atom_unit_from_relax_output() {
         'NSCF output did not adopt the relax coordinate unit' || return 1
     assert_not_contains "$contents" $' ATOMIC_POSITIONS angstrom\n' \
         'NSCF output retained the input coordinate unit' || return 1
-    assert_contains "$contents" 'O      0.100000000    0.200000000    0.300000000' \
+    assert_contains "$contents" 'O      0.100000000000    0.200000000000    0.300000000000' \
         'NSCF output changed relax coordinate values while changing unit' || return 1
     assert_no_postprocess_staging "$sandbox"
 }

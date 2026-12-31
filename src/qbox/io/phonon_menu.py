@@ -8,8 +8,11 @@ from pathlib import Path
 import re
 import shlex
 import unicodedata
+import xml.etree.ElementTree as ET
 
 from ..terminal_menu import choose, enabled, numbered, read_text
+from .phonon_inputs import LOTO_2D_NOTE, Q2R_MAX_FILES, _number, check_ph_saved_basis, q_direction
+from .phonon_vdw import D3_Q_NOTE, uses_d3
 
 
 RETURN_TO_MAIN = 10
@@ -46,20 +49,11 @@ def _choose(input_fn, output, choices, prompt, default=None, *, back, title=None
         output('请输入有效的功能编号。')
 
 
-def _number(value):
-    try:
-        number = float(value.lower().replace('d', 'e'))
-    except ValueError:
-        raise ValueError('请输入有限数值。') from None
-    if not math.isfinite(number):
-        raise ValueError('请输入有限数值。')
-    return number
-
-
-def _positive(value):
-    if _number(value) <= 0:
+def _positive(value, *, literal=False):
+    number = _number(value, '参数')
+    if number <= 0:
         raise ValueError('必须为正数。')
-    return value.lower()
+    return value.lower() if literal else number
 
 
 def _integer(value, minimum=1, maximum=None):
@@ -109,9 +103,9 @@ def _edit_value(current, label, parser, input_fn, output):
         if enabled(input_fn) and parser is _boolean:
             answer = choose(label, [('1', '是'), ('0', '否')], default='1' if current else '0',
                             aliases={'y': '1', 'n': '0'})
-        elif enabled(input_fn) and label.startswith(('周期维度', '周期轴', '非周期轴', '轴方向')):
+        elif enabled(input_fn) and label.startswith(('周期维度', '周期轴', '非周期轴', '晶格矢量编号')):
             items = ([('0', '分子'), ('1', '一维'), ('2', '二维'), ('3', '三维')]
-                     if label.startswith('周期维度') else numbered('xyz'))
+                     if label.startswith('周期维度') else numbered(('a₁', 'a₂', 'a₃')))
             answer = choose(label, items, default=str(current))
         elif enabled(input_fn) and parser is str and 'asr' in label.lower():
             rules = ['no', 'simple', 'crystal', 'one-dim', 'zero-dim']
@@ -250,12 +244,12 @@ def _advanced_fields(settings):
     if dispersion:
         fields['1'] = ('q_grid', '均匀 q 网格', _grid)
     fields.update({
-        '2': ('tr2_ph', '收敛阈值 tr2_ph', _positive),
+        '2': ('tr2_ph', '收敛阈值 tr2_ph', lambda v: _positive(v, literal=True)),
         '3': ('asr', '声学和规则 ASR（no/simple/crystal/one-dim/zero-dim/all）', str),
         '4': ('dimension', '周期维度（0=分子，1/2/3=周期体系）', lambda v: _integer(v, 0, 3)),
     })
     if settings.dimension in (1, 2):
-        fields['5'] = ('periodic_axis', '轴方向（1=x，2=y，3=z；二维为非周期轴，一维为周期轴）',
+        fields['5'] = ('periodic_axis', '晶格矢量编号（1、2 或 3，二维为非周期轴，一维为周期轴）',
                        lambda v: _integer(v, 1, 3))
     if dispersion:
         fields['6'] = ('points_per_segment', '每段路径采样点数（含端点）', lambda v: _integer(v, 2))
@@ -267,24 +261,19 @@ def _advanced_fields(settings):
         fields['9'] = ('loto_disable', '禁用插值路径 Gamma 点 LO–TO 附加项（yes/no；不关闭全部长程项）', _boolean)
     if settings.system == 'polar' and settings.dimension == 2:
         fields['10'] = ('loto_2d', '二维 LO–TO 修正 loto_2d（yes/no）', _boolean)
-    if settings.system == 'polar' and not dispersion:
-        def direction(value):
-            parts = value.split()
-            if len(parts) != 3:
-                raise ValueError('方向需要三个实数。')
-            values = tuple(_number(part) for part in parts)
-            return values
-        fields['11'] = ('q_direction', 'Gamma 点 LO–TO 方向 q(1..3)（0 0 0 不添加该项）', direction)
+    if settings.q_direction is not None:
+        fields['11'] = ('q_direction', 'Gamma 点 LO–TO 方向 q(1..3)（0 0 0 不添加该项）',
+                        lambda value: q_direction(value.split()))
     if settings.asr == 'all':
         fields['12'] = ('huang', 'Huang 条件（yes/no）', _boolean)
     if settings.system == 'adsorbate':
         fields['14'] = ('selected_atoms', '参与计算的原子编号', None)
-    if settings.task == 'raman':
+    if settings.task in ('raman', 'combined'):
         fields.update({
             '15': ('lraman', 'Raman 响应 lraman（yes/no）', _boolean),
-            '16': ('eth_rps', 'Raman 迭代阈值 eth_rps', lambda v: _number(_positive(v))),
-            '17': ('eth_ns', 'Raman 非自洽阈值 eth_ns', lambda v: _number(_positive(v))),
-            '18': ('dek', 'Raman 差分步长 dek', lambda v: _number(_positive(v))),
+            '16': ('eth_rps', 'Raman 迭代阈值 eth_rps', _positive),
+            '17': ('eth_ns', 'Raman 非自洽阈值 eth_ns', _positive),
+            '18': ('dek', 'Raman 差分步长 dek', _positive),
         })
     if not dispersion and (settings.epsil or settings.task in ('ir', 'raman', 'combined')):
         fields['19'] = ('zeu', 'Born 有效电荷 zeu（yes/no）', _boolean)
@@ -314,6 +303,8 @@ def edit_advanced(scf, settings, path_options, input_fn, output):
         current = path_options.get(name) if name in path_options else getattr(settings, name)
         while True:
             value = _edit_value(current, label, parser, input_fn, output)
+            if value == current:
+                break
             try:
                 if name in path_options:
                     if name == 'cif_file' and value is not None and not value.is_file():
@@ -321,9 +312,13 @@ def edit_advanced(scf, settings, path_options, input_fn, output):
                     path_options[name] = value
                 else:
                     changes = {name: value}
+                    if ((name == 'loto_2d' and value) or (name == 'epsil' and not value)
+                            or (name == 'dimension' and value == 2
+                                and str(scf.get('system', 'assume_isolated', '')).lower() == '2d')):
+                        changes['q_direction'] = None
                     if name == 'epsil' and settings.task == 'frequency':
                         changes['zeu'] = value
-                    if name == 'dimension' and value != settings.dimension:
+                    if name == 'dimension':
                         changes.update(asr=None, periodic_axis=None, loto_2d=None, q_grid=None)
                         if value in (1, 2):
                             changes['periodic_axis'] = _edit_value(
@@ -337,7 +332,18 @@ def edit_advanced(scf, settings, path_options, input_fn, output):
                 output(f'错误：{error} 已保留原值，请重新输入。')
 
 
-def _summary(scf, settings, path_options, output):
+def _saved_basis_warning(scf):
+    """Task 2 writes a fresh SCF run order, so stale data must not block it."""
+    schema = Path(scf.outdir) / (scf.prefix + '.save') / 'data-file-schema.xml'
+    if schema.is_file():
+        try:
+            check_ph_saved_basis(ET.parse(schema).getroot(), schema.parent, scf)
+        except (OSError, ET.ParseError, ValueError) as exc:
+            return f'请先重跑 SCF，勿复用已有 .save。{exc}'
+    return None
+
+
+def _summary(scf, settings, path_options, output, basis_warning=None):
     def field(label, value):
         width = sum(2 if unicodedata.east_asian_width(char) in ('W', 'F') else 1
                     for char in label)
@@ -354,7 +360,11 @@ def _summary(scf, settings, path_options, output):
     output('[计算任务]')
     field('体系类型', system_label)
     field('计算目标', task_label)
+    if basis_warning:
+        output(f'  {basis_warning}')
     field('周期维度', f'{settings.dimension}D')
+    if settings.dimension in (1, 2):
+        field('非周期轴' if settings.dimension == 2 else '周期轴', f'第 {settings.periodic_axis} 个晶格矢量')
     field('原子数', scf.nat)
     if settings.system == 'adsorbate':
         field('参与计算的原子', _display(settings.selected_atoms))
@@ -362,9 +372,17 @@ def _summary(scf, settings, path_options, output):
     output('\n[计算参数]')
     field('收敛阈值 tr2_ph', settings.tr2_ph)
     field('声学和规则 ASR', settings.asr)
+    if uses_d3(scf):
+        field('DFT-D3 Hessian', 'd3hess.x，任意 q' if settings.task == 'dispersion' else 'd3hess.x，仅 Γ')
+        if settings.task == 'dispersion' and any(n > 1 for n in settings.q_grid):
+            output(f'  {D3_Q_NOTE}')
     if settings.task == 'dispersion':
         field('均匀 q 网格', _display(settings.q_grid))
         field('路径每段采样', f'{path_options["points_per_segment"]} 点（含端点）')
+        if math.prod(settings.q_grid) > Q2R_MAX_FILES:
+            output(f'  QE 7.5 q2r.x 最多读取 {Q2R_MAX_FILES} 个独立动力学矩阵文件，实际数量以 PH 的 dyn0 为准。')
+        if scf.dispersion_xml and not scf.use_xml:
+            output('  为避免文本力常数中的晶格参数或原子编号相连，使用 XML 格式。')
 
     output('\n[文件与目录]')
     field('文件前缀 prefix', scf.prefix)
@@ -378,11 +396,16 @@ def _summary(scf, settings, path_options, output):
         field('介电张量 / Born 电荷', '自动（ph.x）')
     elif settings.system == 'polar' or settings.task in ('ir', 'raman', 'combined'):
         output('\n[响应设置]')
+        field('trans（声子响应）', _display(settings.trans))
         field('epsil（介电响应）', _display(settings.epsil))
         field('zeu（Born 电荷）', _display(settings.zeu))
         field('loto_2d', _display(settings.loto_2d))
         field('loto_disable', _display(settings.loto_disable))
-    if settings.task == 'raman':
+        if settings.loto_2d:
+            output(f'  {LOTO_2D_NOTE}')
+        elif settings.q_direction is not None:
+            field('Γ 点 LO–TO 方向', _display(settings.q_direction))
+    if settings.task in ('raman', 'combined'):
         field('lraman（Raman 响应）', _display(settings.lraman))
     output('\n' + '-' * 56)
     output('  0) 生成（回车）')
@@ -390,7 +413,24 @@ def _summary(scf, settings, path_options, output):
     output('  2) 返回')
 
 
-def _shermo_text(scf, frequencies, selected_atoms):
+def _electronic_levels(value):
+    """Shermo *elevel uses excitation energies (eV) and total degeneracies."""
+    ground, *excited = value.replace('，', ',').split(',')
+    if not ground.strip():
+        raise ValueError('请明确输入基态总简并度，没有默认值。')
+    levels = [(0., _integer(ground.strip()))]
+    for entry in excited:
+        fields = entry.split()
+        if len(fields) != 2:
+            raise ValueError('每个激发态需要相对基态的能量（eV）和简并度。')
+        energy = _number(fields[0], '激发能')
+        if energy <= 0:
+            raise ValueError('激发能必须大于零。基态简并度请合并填写在第一项。')
+        levels.append((energy, _integer(fields[1])))
+    return levels
+
+
+def _shermo_text(scf, frequencies, selected_atoms, levels):
     masses = {item.label: item.mass for item in scf.species}
     lines = ['*E', '  Input electronic energy in Hartree unit rather than Ry unit.', '*wavenum']
     lines.extend(frequencies)
@@ -403,58 +443,67 @@ def _shermo_text(scf, frequencies, selected_atoms):
         if match is None:
             raise ValueError(f'无法从原子类型 {label} 确定元素符号。')
         lines.append(f'{match[0]}\t{masses[label]}\t' + '    '.join(f'{v:.9f}' for v in xyz))
-    return '\n'.join(lines + ['*elevel', '0.00    1', ''])
+    lines.append('*elevel')
+    lines.extend(f'{energy}    {degeneracy}' for energy, degeneracy in levels)
+    return '\n'.join(lines) + '\n'
 
 
-def _thermo(scf, system, output_dir, input_fn, output):
+def _thermo(scf, system, output_dir, input_fn, output, source=None):
     prefix = scf.file_prefix
     default = Path(output_dir) / (f'{prefix}.molden' if system == 'gas' else 'ph.out')
     if system == 'gas' and not default.exists() and (Path(output_dir) / 'dynmat.mold').exists():
         default = Path(output_dir) / 'dynmat.mold'
     if system != 'gas' and not default.exists() and (Path(output_dir) / f'{prefix}.ph.out').exists():
         default = Path(output_dir) / f'{prefix}.ph.out'
-    prompt = 'dynmat.mold' if system == 'gas' else 'ph.x 输出'
-    raw = _ask(input_fn, f'请输入 {prompt} 文件 [默认 {default}]：')
-    source = Path(raw).expanduser() if raw else default
-    text = source.read_text(encoding='utf-8')
-    if system == 'gas':
-        section = re.search(r'\[?FREQ\]?\s*\n(.*?)\[?FR-COORD\]?', text, re.S | re.I)
-        raw_frequencies = section[1].splitlines() if section else text.splitlines()[2:]
-        frequencies = []
-        for line in raw_frequencies:
-            value = line.strip()
-            if 'FR-COORD' in value.upper():
-                break
-            if not value:
-                continue
-            if not re.fullmatch(r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)', value):
-                raise ValueError(f'频率 {value!r} 不是支持的普通十进制形式；不支持指数记数法。')
-            if _number(value) > 0:
-                frequencies.append(value)
-        selected = tuple(range(1, scf.nat + 1))
-    else:
-        atoms = re.search(r'Compute atoms[^\n]*', text)
-        if atoms is None:
-            raise ValueError('ph.x 输出缺少 Compute atoms，不能确定吸附原子。')
-        selected = parse_atom_indices(' '.join(re.findall(r'\d+', atoms[0])), scf.nat)
-        # Preserve the legacy contract: the second column identifies the mode.
-        modes = re.findall(r'^\s*\d+\s+(\d+)\s+[^\n]*To be done', text, re.M)
-        found = dict(re.findall(r'freq\s*\(\s*(\d+)\s*\)\s*=.*?=\s*([-+\d.eEdD]+)\s*\[?cm', text))
-        if not modes:
-            raise ValueError('ph.x 输出缺少 To be done 模式编号。')
-        missing = [mode for mode in modes if mode not in found]
-        if missing:
-            raise ValueError('ph.x 输出缺少所选模式的频率：' + ', '.join(missing))
-        frequencies = [found[mode] for mode in modes]
-    if not frequencies:
-        raise ValueError('未找到可用于 Shermo 的振动频率。')
+    if source is None:
+        prompt = 'Molden 或 .dynmat.modes' if system == 'gas' else '单次 Γ 点 ph.x 输出'
+        raw = _ask(input_fn, f'请输入 {prompt} 文件 [默认 {default}]：')
+        source = Path(raw).expanduser() if raw else default
+    try:
+        from .phonon_thermo import shermo_modes
+    except ImportError as exc:
+        raise ValueError('Shermo 振型校验需要安装 NumPy。') from exc
+
+    def confirm_masses(detail, table):
+        context = [detail, table, '振型不能确定绝对质量。若同位素发生变化，请用正确的质量重新运行 dynmat.x。']
+        for line in context:
+            output(line)
+        return _choose(input_fn, output, {'0': '返回', '1': '已核对振型所用质量与 SCF 一致，继续'},
+                       '0) 返回（回车）  1) 已核对振型所用质量与 SCF 一致，继续：',
+                       '0', back='0', title='振型质量来源未核实', context=context) == '1'
+
+    result = shermo_modes(scf, system, source, confirm_masses=confirm_masses)
+    if result is None:
+        return False
+    frequencies, selected, notes = result
+    for note in notes:
+        output(note)
+    output('请根据实际电子态确认总简并度，考虑自旋、空间简并及可能的能级劈裂。')
+    output('仅计基态时填一个正整数。可在逗号后追加“激发能(eV) 简并度”，例如 2, 0.15 1。')
+    while True:
+        raw = _ask(input_fn, '填写基态总简并度，选填逗号分隔的“激发能(eV) 简并度”，如 2, 0.15 1（b 返回）：')
+        if raw.lower() == 'b':
+            return False
+        try:
+            levels = _electronic_levels(raw)
+            break
+        except ValueError as error:
+            output(f'错误：{error}')
+    level_summary = '电子能级（相对基态 eV，简并度） ' + '、'.join(
+        f'({energy}, {degeneracy})' for energy, degeneracy in levels)
+    notes.append(level_summary)
     output(f'设置摘要：将 {len(frequencies)} 个 Gamma 振动模式转换为 {prefix}.shm。')
-    choice = _choose(input_fn, output, {'0': '生成', '2': '返回'}, '0) 生成（回车）  2) 返回：',
-                     '0', back='2', title=f'Shermo   {len(frequencies)} 个振动模式   {prefix}.shm')
+    output(level_summary)
+    output('生成后仍需在 *E 下填写电子能量，单位为 Hartree。')
+    choice = _choose(input_fn, output, {'0': '确认电子能级并生成', '2': '返回'},
+                     '0) 确认电子能级并生成（回车）  2) 返回：', '0', back='2',
+                     title=f'Shermo   {len(frequencies)} 个振动模式   {prefix}.shm',
+                     context=[f'基态总简并度 {levels[0][1]}，共 {len(levels)} 个电子能级',
+                              level_summary, '生成后请在 *E 下填写电子能量（Hartree）。'])
     if choice == '2':
         return False
-    files = {f'{prefix}.shm': _shermo_text(scf, frequencies, selected),
-             f'{prefix}.README.txt': _shermo_readme(scf, system)}
+    files = {f'{prefix}.shm': _shermo_text(scf, frequencies, selected, levels),
+             f'{prefix}.README.txt': _shermo_readme(scf, system) + '\n'.join(notes) + '\n'}
     paths = _publish(files, output_dir, input_fn, output)
     if paths is None:
         return False
@@ -484,9 +533,12 @@ def _phonon_readme(scf, settings, output_dir):
     steps = [
         ('自洽计算（SCF） / Self-consistent calculation (SCF)',
          f'pw.x -in {quote(scf.source.name)} > scf.out'),
-        ('声子响应（PH） / Phonon response (PH)',
-         f'mpirun -np 32 ph.x -in {quote(prefix + ".ph.in")} > ph.out'),
     ]
+    if uses_d3(scf):
+        steps.append(('按本次 SCF 生成 DFT-D3 Hessian / Build the DFT-D3 Hessian from this SCF',
+                      f'd3hess.x -in {quote(prefix + ".d3hess.in")} > d3hess.out'))
+    steps.append(('声子响应（PH） / Phonon response (PH)',
+                  f'mpirun -np 32 ph.x -in {quote(prefix + ".ph.in")} > ph.out'))
     if settings.task == 'dispersion':
         steps.extend([
             ('实空间力常数（Q2R） / Real-space force constants (Q2R)',
@@ -507,6 +559,25 @@ def _phonon_readme(scf, settings, output_dir):
                       'Run the remaining steps in the directory containing this README.', ''])
     for number, (label, command) in enumerate(steps, 1):
         lines.extend([f'{number}. {label}', command, ''])
+    if uses_d3(scf):
+        lines.extend(['每次重做 SCF 后重新运行 d3hess.x，确认成功写入当前 outdir 后再运行 ph.x。',
+                      'Regenerate the Hessian after each SCF. Check d3hess.out before running ph.x.', ''])
+        if settings.task == 'dispersion' and any(n > 1 for n in settings.q_grid):
+            lines.extend([D3_Q_NOTE, 'Check the non-Gamma D3 Fourier phase in your QE build.', ''])
+    if settings.task == 'dispersion' and math.prod(settings.q_grid) > Q2R_MAX_FILES:
+        lines.extend([f'请核对 dyn0 第二行的独立文件数，QE 7.5 q2r.x 的上限为 {Q2R_MAX_FILES}。',
+                      f'Check nfile in dyn0 before running q2r.x. The limit is {Q2R_MAX_FILES}.', ''])
+    if settings.task != 'dispersion' and settings.loto_2d:
+        lines.extend([LOTO_2D_NOTE,
+                      'With loto_2d, dynmat.x ignores the Gamma approach direction. Compare finite in-plane q points near Gamma.', ''])
+    if settings.system in ('gas', 'adsorbate'):
+        lines.extend([f'热化学转换请保留同一次 Γ 点计算的 ph.out、{prefix}.dynmat.modes 和 {prefix}.molden。',
+                      'Molden 会把虚频写为零。Shermo 使用 dynmat 带符号频率并按振型核对近零模。',
+                      'Keep ph.out, the signed dynmat mode file and the matching Molden file together.', ''])
+    if settings.system == 'gas':
+        matrix = prefix + ('.dynG.xml' if scf.use_xml else '.dynG')
+        lines.extend([f'请同时保留 {prefix}.dynmat.in 和 {matrix}，以便核对同位素质量及 amass 覆盖。',
+                      f'Keep {prefix}.dynmat.in and {matrix} to verify isotope masses and amass overrides.', ''])
     return '\n'.join(lines)
 
 
@@ -592,11 +663,12 @@ def run_interactive(source=None, *, output_dir='.', input_fn=input, output=print
                         continue
                     settings = replace(settings, selected_atoms=selected_atoms)
                 settings = resolve_settings(scf, settings)
+                basis_warning = None if result_only else _saved_basis_warning(scf)
                 path_options = {'cif_file': explicit_cif or find_cif(scf.source),
                                 'points_per_segment': 20}
                 while True:
                     summary = []
-                    _summary(scf, settings, path_options, summary.append)
+                    _summary(scf, settings, path_options, summary.append, basis_warning)
                     for line in summary:
                         output(line)
                     choice = _choose(input_fn, output, {'0': '生成', '1': '高级设置', '2': '返回'},
@@ -613,6 +685,7 @@ def run_interactive(source=None, *, output_dir='.', input_fn=input, output=print
                             from .phonon_paths import generate_phonon_path
                             path_data = generate_phonon_path(scf.source, path_options['cif_file'],
                                 dimension=settings.dimension, periodic_axis=settings.periodic_axis or 3,
+                                one_dim_asr='one-dim' in (settings.asr, settings.zasr),
                                 points_per_segment=path_options['points_per_segment'])
                             for warning in path_data.get('warnings', []):
                                 output(f'路径提示：{warning}')
@@ -650,7 +723,20 @@ def main(argv=None):
     parser.add_argument('--source', type=Path)
     parser.add_argument('--output-dir', type=Path, default=Path('.'))
     parser.add_argument('--from-main-menu', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--thermo', choices=('gas', 'adsorbate'), help=argparse.SUPPRESS)
+    parser.add_argument('--frequency-source', type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.thermo:
+        from .phonon_inputs import load_scf
+        try:
+            if args.source is None:
+                raise ValueError('热化学转换需要提供 pw.x SCF 输入文件。')
+            _thermo(load_scf(args.source), args.thermo, args.output_dir, input, print,
+                    source=args.frequency_source)
+            return 0
+        except (EOFError, OSError, ValueError) as error:
+            print(f'错误：{error}')
+            return 1
     return run_interactive(args.source, output_dir=args.output_dir,
                            from_main_menu=args.from_main_menu)
 

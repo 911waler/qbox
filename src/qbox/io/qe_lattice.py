@@ -5,17 +5,18 @@ and QE Modules/latgen.f90. Vectors are returned as rows in Angstrom.
 """
 import math
 
-BOHR_ANGSTROM = 0.529177210903
+from .qe_units import BOHR_ANGSTROM
+from .qe_values import number as _number
+from .lattice_math import determinant as cell_volume
 
 
-def _number(value, name):
-    try:
-        result = float(str(value).replace('D', 'e').replace('d', 'e'))
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f'{name} must be a finite number') from exc
-    if not math.isfinite(result):
-        raise ValueError(f'{name} must be a finite number')
-    return result
+def alat_angstrom(system, cell):
+    """Scale for alat and tpiba in a validated cell (QE cell_base_init)."""
+    if 'celldm(1)' in system:
+        return _number(system['celldm(1)'], 'celldm(1)') * BOHR_ANGSTROM
+    if 'a' in system:
+        return _number(system['a'], 'A')
+    return math.hypot(*cell[0])
 
 
 def build_cell(namelists, cell_rows=None, cell_unit=None):
@@ -123,8 +124,7 @@ def build_cell(namelists, cell_rows=None, cell_unit=None):
                 raise ValueError('triclinic angles do not define a positive-volume cell')
             cell = ((a,0,0),(b*cg,b*sin_gamma,0),
                     (c*cb,c*(ca-cb*cg)/sin_gamma,c*math.sqrt(determinant)/sin_gamma))
-    x,y,z = cell
-    volume = x[0]*(y[1]*z[2]-y[2]*z[1])-x[1]*(y[0]*z[2]-y[2]*z[0])+x[2]*(y[0]*z[1]-y[1]*z[0])
-    if abs(volume) < 1e-12:
-        raise ValueError('QE cell is singular')
+    volume = cell_volume(cell)
+    if not math.isfinite(volume) or abs(volume) < 1e-12:
+        raise ValueError('QE cell is singular or non-finite')
     return tuple(tuple(float(value) for value in row) for row in cell)

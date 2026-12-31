@@ -6,6 +6,7 @@ import re
 import sys
 import warnings
 
+from .lattice_math import dual_basis, fractional as _fractional
 
 
 def parse_args(argv=None):
@@ -51,8 +52,8 @@ load_with_ase = load_crystal_structure
 def _read_qe_snapshot(path):
     """Read full QE input or sparse Multiwfn snapshot without SCF-only rules."""
     from pathlib import Path
-    from qbox.io.phonon_inputs import _parse, _number, _integer, _fractional
-    from qbox.io.qe_lattice import build_cell, BOHR_ANGSTROM
+    from qbox.io.phonon_inputs import _parse, _number, _integer
+    from qbox.io.qe_lattice import alat_angstrom, build_cell, BOHR_ANGSTROM
     from qbox.io.cif_structure import validate_geometry
     namelists, cards = _parse(Path(path).read_text(encoding='utf-8'))
     system = namelists.get('system', {})
@@ -73,12 +74,7 @@ def _read_qe_snapshot(path):
     if unit == 'bohr':
         scale = BOHR_ANGSTROM
     elif unit in ('alat',''):
-        if 'celldm(1)' in system:
-            scale = _number(system['celldm(1)'],'celldm(1)')*BOHR_ANGSTROM
-        elif 'a' in system:
-            scale = _number(system['a'],'A')
-        else:
-            raise ValueError('ATOMIC_POSITIONS alat requires celldm(1) or A')
+        scale = alat_angstrom(system, cell)
     labels, positions = [], []
     for row in atom_rows:
         fields = row.split()
@@ -124,28 +120,8 @@ def count_qe_path_lines(path_segments):
     return line_count
 
 
-def cross(u, v):
-    return (
-        u[1] * v[2] - u[2] * v[1],
-        u[2] * v[0] - u[0] * v[2],
-        u[0] * v[1] - u[1] * v[0],
-    )
-
-
-def dot(u, v):
-    return u[0] * v[0] + u[1] * v[1] + u[2] * v[2]
-
-
 def reciprocal_lattice_vectors(lattice):
-    a1, a2, a3 = lattice
-    volume = dot(a1, cross(a2, a3))
-    if abs(volume) < 1.0e-12:
-        raise ValueError("晶胞体积过小，无法计算倒格矢。")
-    factor = 2.0 * math.pi / volume
-    b1 = tuple(factor * x for x in cross(a2, a3))
-    b2 = tuple(factor * x for x in cross(a3, a1))
-    b3 = tuple(factor * x for x in cross(a1, a2))
-    return b1, b2, b3
+    return dual_basis(lattice, scale=2*math.pi, minimum=1e-12)
 
 
 def segment_length_inverse_angstrom(start_coords, end_coords, reciprocal_vectors):
@@ -196,7 +172,7 @@ def print_qe_kpoints(crystal_structure, args):
             if end_label != next_start_label:
                 print(
                     f"{end_coords[0]:.6f} {end_coords[1]:.6f} {end_coords[2]:.6f}"
-                    f"  1    ! {end_label}"
+                    f"  0    ! {end_label}"
                 )
         else:
             print(

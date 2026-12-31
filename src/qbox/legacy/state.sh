@@ -121,8 +121,8 @@ function qe_release_structure_context_with_status (){
 function qe_prepare_structure_context (){
     local input_file="${1-}" converted_file context_dir structure_tmp
     local multiwfn_command multiwfn_log local_input converted_basename
-    local local_output='structure_QE.tmp' multiwfn_status parsed parser_status key value
-    local i line_index a_var x_var y_var z_var k_var type_var count_var
+    local local_output='structure_QE.tmp' multiwfn_status
+    local i a_var x_var y_var z_var k_var type_var count_var
     local release_status
 
     qe_release_structure_context
@@ -220,137 +220,11 @@ EOF_MWIN
             ;;
     esac
 
-    parsed="$(awk '
-        function is_number(value) {
-            return value ~ /^[+-]?[0-9]+([.][0-9]*)?([eEdD][+-]?[0-9]+)?$/ ||
-                value ~ /^[+-]?[.][0-9]+([eEdD][+-]?[0-9]+)?$/
-        }
-        function set_failure(message) {
-            print " 错误：" message > "/dev/stderr"
-            failed=1
-        }
-        function remember_type(symbol) {
-            if (!(symbol in atom_counts)) {
-                type_total++
-                type_name[type_total]=symbol
-            }
-            atom_counts[symbol]++
-        }
-        {
-            line=$0
-            if ($0 ~ /^[[:space:]]*nat([[:space:]]*=[[:space:]]*|[[:space:]])/) {
-                sub(/^[[:space:]]*nat[[:space:]]*=?[[:space:]]*/, "", line)
-                sub(/[,[:space:]].*$/, "", line)
-                if (line ~ /^[0-9]+$/) {nat=line+0; nat_set=1}
-            }
-            line=$0
-            if ($0 ~ /^[[:space:]]*ntyp([[:space:]]*=[[:space:]]*|[[:space:]])/) {
-                sub(/^[[:space:]]*ntyp[[:space:]]*=?[[:space:]]*/, "", line)
-                sub(/[,[:space:]].*$/, "", line)
-                if (line ~ /^[0-9]+$/) {ntyp=line+0; ntyp_set=1}
-            }
-            if ($0 ~ /^[[:space:]]*CELL_PARAMETERS([[:space:]]|$)/) {
-                if (!cell_marker) {cell_marker=NR; cell_start=NR+1}
-                next
-            }
-            if (cell_marker && NR >= cell_start && cell_vectors < 3) {
-                if (NF < 3 || !is_number($1) || !is_number($2) || !is_number($3)) {
-                    set_failure("CELL_PARAMETERS 中存在无效晶格向量。")
-                } else {
-                    cell_vectors++
-                    cell_x[cell_vectors]=$1+0.0
-                    cell_y[cell_vectors]=$2+0.0
-                    cell_z[cell_vectors]=$3+0.0
-                    cell_raw_x[cell_vectors]=$1
-                    cell_raw_y[cell_vectors]=$2
-                    cell_raw_z[cell_vectors]=$3
-                }
-                next
-            }
-            if ($0 ~ /^[[:space:]]*ATOMIC_POSITIONS([[:space:]]|$)/) {
-                if (!atom_marker) {atom_marker=NR; atom_start=NR+1}
-                next
-            }
-            if (atom_marker && NR >= atom_start && atom_total < nat) {
-                if (NF < 4 || !is_number($2) || !is_number($3) || !is_number($4)) {
-                    set_failure("ATOMIC_POSITIONS 中存在无效原子坐标。")
-                } else {
-                    atom_total++
-                    atom_name[atom_total]=$1
-                    atom_x[atom_total]=$2
-                    atom_y[atom_total]=$3
-                    atom_z[atom_total]=$4
-                    remember_type($1)
-                }
-                next
-            }
-        }
-        END {
-            if (!nat_set || nat < 1) set_failure("QE 结构缺少有效 nat。")
-            if (!ntyp_set || ntyp < 1) set_failure("QE 结构缺少有效 ntyp。")
-            if (!cell_marker || cell_vectors != 3) set_failure("Multiwfn 未能生成完整 CELL_PARAMETERS。")
-            if (!atom_marker || atom_total != nat) set_failure("Multiwfn 未能生成完整 ATOMIC_POSITIONS。")
-            if (type_total != ntyp) set_failure("原子类型数量与 ntyp 不一致。")
-            if (failed) exit 1
-
-            for (i=1; i<=type_total; i++) {
-                for (j=i+1; j<=type_total; j++) {
-                    if (type_name[j] < type_name[i]) {
-                        tmp=type_name[i]; type_name[i]=type_name[j]; type_name[j]=tmp
-                    }
-                }
-            }
-            printf "QE_STRUCT_NAT=%d\n", nat
-            printf "QE_STRUCT_NTYP=%d\n", ntyp
-            printf "QE_STRUCT_BEGCELLPOS=%d\n", cell_start
-            printf "QE_STRUCT_ENDCELLPOS=%d\n", cell_start+2
-            printf "QE_STRUCT_BEGATMPOS=%d\n", atom_start
-            printf "QE_STRUCT_ENDATMPOS=%d\n", atom_start+nat-1
-            for (i=1; i<=3; i++) {
-                vector_length=sqrt(cell_x[i]*cell_x[i]+cell_y[i]*cell_y[i]+cell_z[i]*cell_z[i])
-                vector_length=int(vector_length*1000000000)/1000000000
-                if (vector_length <= 0) {print " 错误：晶格向量长度必须大于零。" > "/dev/stderr"; exit 1}
-                ratio=int((30.0/vector_length)*1000000000)/1000000000
-                kval=(ratio > 1.0) ? int(ratio+0.5) : 1
-                printf "QE_STRUCT_CELL_%d_X=%.9f\n", i, cell_x[i]
-                printf "QE_STRUCT_CELL_%d_Y=%.9f\n", i, cell_y[i]
-                printf "QE_STRUCT_CELL_%d_Z=%.9f\n", i, cell_z[i]
-                printf "QE_STRUCT_A_%d=%.9f\n", i, vector_length
-                printf "QE_STRUCT_K%d=%d\n", i, kval
-                printf "QE_STRUCT_CELL_LINE_%d=%s %s %s\n", i, cell_raw_x[i], cell_raw_y[i], cell_raw_z[i]
-            }
-            min_z=atom_z[1]+0.0
-            for (i=2; i<=atom_total; i++) if ((atom_z[i]+0.0) < min_z) min_z=atom_z[i]+0.0
-            for (i=1; i<=atom_total; i++) {
-                is_bottom=(((atom_z[i]+0.0)-min_z < 1.0e-5) && (min_z-(atom_z[i]+0.0) < 1.0e-5)) ? 1 : 0
-                printf "QE_STRUCT_ATOM_LINE_%d=%s\t%s\t%s\t%s\t%d\n", i, atom_name[i], atom_x[i], atom_y[i], atom_z[i], is_bottom
-            }
-            for (i=1; i<=type_total; i++) {
-                printf "QE_STRUCT_TYPE_%d=%s\n", i, type_name[i]
-                printf "QE_STRUCT_COUNT_%d=%d\n", i, atom_counts[type_name[i]]
-            }
-        }
-    ' "$structure_tmp")"
-    parser_status=$?
-    if [ "$parser_status" -ne 0 ]; then
+    if ! qe_load_structure_snapshot "$structure_tmp"; then
         tail -n 20 -- "$multiwfn_log" >&2
         qe_release_structure_context
         return 1
     fi
-
-    while IFS='=' read -r key value; do
-        case "$key" in
-            QE_STRUCT_CELL_LINE_*)
-                line_index="${key##*_}"
-                QE_STRUCT_CELL_LINES[$line_index]="$value"
-                ;;
-            QE_STRUCT_ATOM_LINE_*)
-                line_index="${key##*_}"
-                QE_STRUCT_ATOM_LINES[$line_index]="$value"
-                ;;
-            QE_STRUCT_*) printf -v "$key" '%s' "$value" ;;
-        esac
-    done <<< "$parsed"
 
     QE_STRUCT_BEG_CELL="$QE_STRUCT_BEGCELLPOS"
     QE_STRUCT_END_CELL="$QE_STRUCT_ENDCELLPOS"
@@ -388,6 +262,61 @@ EOF_MWIN
         printf -v "k_${i}" '%s' "${!k_var}"
     done
     return 0
+}
+
+# Both writers consume only these rows. Legacy callers without an initialized
+# cache go through the same unit conversion and layer selection as the menu.
+function qe_load_structure_snapshot (){
+    local parsed key value line_index
+    parsed="$(qbox_python -m qbox.io.qe_structure snapshot "$1")" || return 1
+    QE_STRUCT_CELL_LINES=()
+    QE_STRUCT_ATOM_LINES=()
+    while IFS='=' read -r key value; do
+        case "$key" in
+            QE_STRUCT_CELL_LINE_*)
+                line_index="${key##*_}"
+                QE_STRUCT_CELL_LINES[$line_index]="$value"
+                ;;
+            QE_STRUCT_ATOM_LINE_*)
+                line_index="${key##*_}"
+                QE_STRUCT_ATOM_LINES[$line_index]="$value"
+                ;;
+            QE_STRUCT_*) printf -v "$key" '%s' "$value" ;;
+        esac
+    done <<< "$parsed"
+
+    QE_STRUCT_ROWS_SOURCE="$1"
+}
+
+function qe_ensure_structure_rows (){
+    local source="${QE_STRUCT_TMP:-${prefix}_QE.tmp}"
+    if [ "${QE_STRUCT_ROWS_SOURCE-}" != "$source" ]; then
+        qe_load_structure_snapshot "$source" || return 1
+    fi
+    if [ "${#QE_STRUCT_CELL_LINES[@]}" -ne 3 ] || [ "${#QE_STRUCT_ATOM_LINES[@]}" -ne "$natm" ] ||
+       [ "$QE_STRUCT_NTYP" -ne "$ntyp" ]; then
+        echo ' 错误：结构快照中的晶胞、原子或物种数量与当前设置不符。' >&2
+        return 1
+    fi
+}
+
+# Pad short decimals, preserving exponent notation and more precise values.
+function qe_format_structure_vector (){
+    local LC_ALL=C precision="$1" coord value fraction
+    for coord in x y z; do
+        value="${!coord}"
+        value="${value//[dD]/E}"
+        if [[ ! "$value" =~ ^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$ ]]; then
+            echo " 错误：无效的结构坐标 '$value'。" >&2
+            return 1
+        fi
+        fraction="${value#*.}"
+        if [[ "$value" == *[eE]* || ( "$value" == *.* && ${#fraction} -gt precision ) ]]; then
+            printf -v "$coord" '%s' "$value" || return 1
+        else
+            printf -v "$coord" '%.*f' "$precision" "$value" || return 1
+        fi
+    done
 }
 
 function qe_generate_in_staging (){
@@ -565,7 +494,10 @@ function qe_atomic_rewrite (){
     qe_cleanup_register "$temp_file" || { rm -f -- "$temp_file"; return 1; }
     "$writer" "$target" "$@" >"$temp_file"
     status=$?
-    if [ "$status" -eq 0 ]; then
+    # An identical rewrite must not invalidate completed calculations by mtime.
+    if [ "$status" -eq 0 ] && [ -f "$target" ] && cmp -s -- "$target" "$temp_file"; then
+        rm -f -- "$temp_file"
+    elif [ "$status" -eq 0 ]; then
         chmod --reference="$target" "$temp_file" 2>/dev/null || true
         mv -f -- "$temp_file" "$target" || status=$?
     fi

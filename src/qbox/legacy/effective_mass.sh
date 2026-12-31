@@ -72,7 +72,7 @@ function calc_qe_unfold_effective_mass (){
 	local band_dir="$1"
 	local npts emin_tol tol valley_Ewin jump_tol command_desc status
 
-	if [ ! -s "${band_dir}/CBM.dat" ] || [ ! -s "${band_dir}/VBM.dat" ]; then
+	if [ ! -s "${band_dir}/CBM.dat" ] || [ ! -s "${band_dir}/VBM.dat" ] || [ ! -s "${band_dir}/band-edge-summary.json" ]; then
 		echo
 		echo " 未检测到完整的 ${band_dir}/VBM.dat 和 ${band_dir}/CBM.dat，先进入 unfold 带边提取流程。"
 		qe_extract_unfold_band_edges "$band_dir" || return 1
@@ -81,14 +81,14 @@ function calc_qe_unfold_effective_mass (){
 
 	npts=`qe_prompt_default ' 请输入拟合点数 npts，直接回车使用 6。' '6'` || return $?
 	emin_tol=`qe_prompt_default ' 请输入 CBM 能谷识别能量容差 emin_tol(eV)，直接回车使用 1e-5。' '1e-5'` || return $?
-	tol=`qe_prompt_default ' 请输入分段/标签匹配容差 tol，直接回车使用 1e-3。' '1e-3'` || return $?
+	tol=`qe_prompt_default ' 请输入高对称点标签匹配容差 tol，直接回车使用 1e-3。' '1e-3'` || return $?
 	valley_Ewin=`qe_prompt_default ' 请输入取点能量窗 valley_Ewin(eV)，直接回车使用 0.20。' '0.20'` || return $?
 	jump_tol=`qe_prompt_default ' 请输入相邻点能量跳跃阈值 jump_tol(eV)，直接回车使用 0.50。' '0.50'` || return $?
 
-	command_desc="qbox 内置 calc_em_from_CBM-vasp.py -b ${band_dir}/CBM_Ainv.dat -l ${band_dir}/KLABELS_QE_Ainv -o ${band_dir}/EM.dat --png ${band_dir}/band-em.png --png_detail ${band_dir}/band-em-detail.png --npts ${npts} --emin_tol ${emin_tol} --tol ${tol} --valley_Ewin ${valley_Ewin} --jump_tol ${jump_tol}"
+	command_desc="qbox 内置 calc_em_from_CBM-vasp.py --unfold-branches -b ${band_dir}/CBM_Ainv.dat -l ${band_dir}/KLABELS_QE_Ainv -o ${band_dir}/EM.dat --png ${band_dir}/band-em.png --png_detail ${band_dir}/band-em-detail.png --npts ${npts} --emin_tol ${emin_tol} --tol ${tol} --valley_Ewin ${valley_Ewin} --jump_tol ${jump_tol}"
 	echo
 	echo " 开始从 unfold CBM 包络计算有效质量：${command_desc}"
-	if qe_builtin_calc_em_ainv -b "${band_dir}/CBM_Ainv.dat" -l "${band_dir}/KLABELS_QE_Ainv" -o "${band_dir}/EM.dat" --png "${band_dir}/band-em.png" --png_detail "${band_dir}/band-em-detail.png" --npts "$npts" --emin_tol "$emin_tol" --tol "$tol" --valley_Ewin "$valley_Ewin" --jump_tol "$jump_tol"; then
+	if qe_builtin_calc_em_ainv --unfold-branches -b "${band_dir}/CBM_Ainv.dat" -l "${band_dir}/KLABELS_QE_Ainv" -o "${band_dir}/EM.dat" --png "${band_dir}/band-em.png" --png_detail "${band_dir}/band-em-detail.png" --npts "$npts" --emin_tol "$emin_tol" --tol "$tol" --valley_Ewin "$valley_Ewin" --jump_tol "$jump_tol"; then
 		status=0
 	else
 		status=1
@@ -188,51 +188,21 @@ function calc_qe_effective_mass (){
 		band_dir="."
 	fi
 
-	if [ ! -f "${band_dir}/CBM.dat" ] || [ ! -f "${band_dir}/VBM.dat" ]; then
-		echo
-		echo " 未检测到完整的 ${band_dir}/VBM.dat 和 ${band_dir}/CBM.dat，先进入 VBM/CBM.dat 提取流程。"
+	if ! band_input=$(qbox_python -m qbox.postprocess.band_edges_sources input "$band_dir"); then
+		echo ' 带边记录缺失或已变化，需要从本轮能带重新提取。'
 		qe_extract_band_edges_for_dir "$band_dir" || return 1
+		band_input=$(qbox_python -m qbox.postprocess.band_edges_sources input "$band_dir") || return 1
 	fi
-	if [ ! -f "${band_dir}/CBM.dat" ]; then
-		echo " 错误：仍未找到 ${band_dir}/CBM.dat，无法计算有效质量。"
-		return 1
-	fi
-
-	band_input=`qe_find_band_input_for_dir "$band_dir"`
-	if [ -z "$band_input" ]; then
-		qe_read_field band_input ' 请输入 pw.x bands 输入文件路径，用于读取 K_POINTS crystal_b 标签。' || return $?
-	fi
-	while [ -z "$band_input" ] || [ ! -f "$band_input" ]; do
-		qe_read_field band_input " 错误：未找到 bands 输入文件 '$band_input'。请重新输入。" || return $?
-	done
-
-	bands_output=`qe_find_output_file_for_dir "$band_dir" "bands.out"`
-	if [ -z "$bands_output" ]; then
-		qe_read_field bands_output ' 请输入 bands.x 输出文件路径，用于读取高对称点横坐标。' || return $?
-	fi
-	while [ -z "$bands_output" ] || [ ! -f "$bands_output" ]; do
-		qe_read_field bands_output " 错误：未找到 bands.x 输出文件 '$bands_output'。请重新输入。" || return $?
-	done
-
-	qe_output=`qe_find_output_file_for_dir "$band_dir" "band.out"`
-	scf_output=`qe_find_output_file_for_dir "$band_dir" "scf.out"`
-	[ -z "$scf_output" ] && [ -f "scf.out" ] && scf_output="scf.out"
-	if [ -z "$qe_output" ]; then
-		qe_read_field qe_output ' 请输入 pw.x bands 输出文件路径，用于读取 alat。直接回车尝试使用 scf.out。' || return $?
-	fi
-	if [ -z "$qe_output" ]; then
-		qe_output="$scf_output"
-	fi
-	while [ -z "$qe_output" ] || [ ! -f "$qe_output" ]; do
-		qe_read_field qe_output " 错误：未找到 QE 输出文件 '$qe_output'。请重新输入。" || return $?
-	done
-	if [ -z "$scf_output" ]; then
-		scf_output="$qe_output"
+	bands_output="$band_dir/bands.out"
+	qe_output="$band_dir/band.out"
+	scf_output="$band_dir/scf.out"
+	if [ "$(basename -- "$(realpath -- "$band_dir")")" = BAND ]; then
+		scf_output="$band_dir/../scf.out"
 	fi
 
 	npts=`qe_prompt_default ' 请输入拟合点数 npts，直接回车使用 6。' '6'` || return $?
 	emin_tol=`qe_prompt_default ' 请输入 CBM 能谷识别能量容差 emin_tol(eV)，直接回车使用 1e-5。' '1e-5'` || return $?
-	tol=`qe_prompt_default ' 请输入分段/标签匹配容差 tol，直接回车使用 1e-3。' '1e-3'` || return $?
+	tol=`qe_prompt_default ' 请输入高对称点标签匹配容差 tol，直接回车使用 1e-3。' '1e-3'` || return $?
 	valley_Ewin=`qe_prompt_default ' 请输入取点能量窗 valley_Ewin(eV)，直接回车使用 0.20。' '0.20'` || return $?
 	jump_tol=`qe_prompt_default ' 请输入相邻点能量跳跃阈值 jump_tol(eV)，直接回车使用 0.50。' '0.50'` || return $?
 
@@ -332,61 +302,15 @@ function qe_prepare_em_source_inputs (){
 	return 0
 }
 
+function qe_render_odd_smearing (){
+	qbox_python -m qbox.io.nscf odd "$1" "$2"
+}
+
 function qe_apply_odd_electron_smearing_to_input (){
-	local infile="$1"
-	local degauss="$2"
-	local profile_label="$3"
-	local nelec tmpfile input_dir input_base
+	local infile="$1" degauss="$2"
 	[ -f "$infile" ] || return 1
-	nelec=`qe_estimate_nelec_from_pwin_file "$infile" 2>/dev/null`
-	if ! qe_nelec_is_odd_integer "$nelec"; then
-		return 0
-	fi
-	qe_print_odd_electron_notice "$nelec" "${profile_label} 使用奇数电子占据设置"
-	if grep -qi "^[[:space:]]*occupations[[:space:]]*=[[:space:]]*['\"]\?smearing" "$infile"; then
-		echo " 当前输入已使用 occupations='smearing'，保留原有 smearing/degauss 参数。"
-		return 0
-	fi
-	input_dir="$(cd "$(dirname -- "$infile")" && pwd)" || return 1
-	input_base="$(basename -- "$infile")"
-	tmpfile="$(mktemp "$input_dir/.qbox-${input_base}.odd-smearing.XXXXXX")" || return 1
-	qe_cleanup_register "$tmpfile" || { rm -f -- "$tmpfile"; return 1; }
-	if ! awk -v degauss="$degauss" '
-		BEGIN{in_system=0; occupation_written=0}
-		{
-			lower=tolower($0)
-			if(lower ~ /^[[:space:]]*&system([[:space:]]|$)/) in_system=1
-			if(in_system && lower ~ /^[[:space:]]*occupations[[:space:]]*=/){
-				print "   occupations     = '\''smearing'\''"
-				print "   smearing        = '\''marzari-vanderbilt'\''"
-				print "   degauss         = " degauss
-				occupation_written=1
-				next
-			}
-			if(in_system && lower ~ /^[[:space:]]*(smearing|degauss)[[:space:]]*=/) next
-			if(in_system && $0 ~ /^[[:space:]]*\/[[:space:]]*$/){
-				if(!occupation_written){
-					print "   occupations     = '\''smearing'\''"
-					print "   smearing        = '\''marzari-vanderbilt'\''"
-					print "   degauss         = " degauss
-				}
-				in_system=0
-			}
-			print
-		}
-	' "$infile" > "$tmpfile"; then
-		rm -f "$tmpfile"
-		qe_cleanup_unregister "$tmpfile"
-		return 1
-	fi
-	chmod --reference="$infile" "$tmpfile" 2>/dev/null || true
-	mv -f "$tmpfile" "$infile" || {
-		rm -f "$tmpfile"
-		qe_cleanup_unregister "$tmpfile"
-		return 1
-	}
-	qe_cleanup_unregister "$tmpfile"
-	echo " 已自动改为 occupations='smearing'、smearing='marzari-vanderbilt'、degauss=${degauss} Ry。"
+	# Relative pseudo_dir is evaluated where pw.x actually runs.
+	( cd "$(dirname -- "$infile")" && qe_atomic_rewrite "${infile##*/}" qe_render_odd_smearing "$degauss" )
 }
 
 function qe_prepare_em_inputs (){
@@ -405,12 +329,12 @@ function qe_prepare_em_inputs (){
 	fi
 	if [ ! -f "$bands_src" ]; then
 		echo " 错误：未找到 EM/bands 输入文件 $bands_src。"
-		echo " 请重新进入 16 生成 EM 输入。"
+		echo " 请重新进入 18 生成 EM 输入。"
 		return 1
 	fi
 	if [ ! -f "$bandsx_src" ]; then
 		echo " 错误：未找到 EM/bands.x 输入 ${bandsx_src}。"
-		echo " 请重新进入 16 生成 EM 输入。"
+		echo " 请重新进入 18 生成 EM 输入。"
 		return 1
 	fi
 
@@ -450,6 +374,8 @@ function run_qe_effective_mass_calculation (){
 		return 0
 	fi
 
+	qbox_python -m qbox.io.execution scalar "$em_dir/$calc_prefix.bands.in" || return 1
+	qbox_python -m qbox.io.execution pair "$em_dir/$calc_prefix.scf.in" "$em_dir/$calc_prefix.bands.in" bands || return 1
 	qe_ensure_runtime_for mpirun pw.x bands.x || {
 		echo ' 错误：QE 运行环境未通过检查，已停止 EM 计算。'
 		return 1
@@ -466,11 +392,7 @@ function run_qe_effective_mass_calculation (){
 
 	echo
 	echo " 开始 EM/SCF..."
-	if ( cd "$em_dir" && set -o pipefail && mpirun -np "$pw_threads" pw.x -in "${calc_prefix}.scf.in" 2>&1 | tee scf.out ); then
-		qe_output_success "${em_dir}/scf.out" && scf_status="success" || scf_status="failed"
-	else
-		scf_status="failed"
-	fi
+	qe_run_pw_stage scf_status "$em_dir" scf.out "$pw_threads" "${calc_prefix}.scf.in" "$calc_prefix" scf || scf_status="failed"
 
 	if [ "$scf_status" == "failed" ]; then
 		band_status="failed"
@@ -480,11 +402,7 @@ function run_qe_effective_mass_calculation (){
 	else
 		echo
 		echo " 开始 EM/bands..."
-		if ( cd "$em_dir" && set -o pipefail && mpirun -np "$pw_threads" pw.x -in "${calc_prefix}.bands.in" 2>&1 | tee band.out ); then
-			qe_output_success "${em_dir}/band.out" && band_status="success" || band_status="failed"
-		else
-			band_status="failed"
-		fi
+		qe_run_pw_stage band_status "$em_dir" band.out "$pw_threads" "${calc_prefix}.bands.in" "$calc_prefix" bands || band_status="failed"
 
 		if [ "$band_status" == "failed" ]; then
 			bandsx_status="failed"
@@ -493,8 +411,10 @@ function run_qe_effective_mass_calculation (){
 		else
 			echo
 			echo " 开始 EM/bands.x..."
+			qe_backup_input "$em_dir/bands.dat.gnu" || return 1
 			if ( cd "$em_dir" && set -o pipefail && mpirun -np "$bands_threads" bands.x -in bands.in 2>&1 | tee bands.out ); then
-				qe_output_success "${em_dir}/bands.out" && [ -s "${em_dir}/bands.dat.gnu" ] && bandsx_status="success" || bandsx_status="failed"
+				qe_output_success "${em_dir}/bands.out" && [ -s "${em_dir}/bands.dat.gnu" ] &&
+					qbox_python -m qbox.io.band_sources record "${em_dir}/${calc_prefix}.bands.in" && bandsx_status="success" || bandsx_status="failed"
 			else
 				bandsx_status="failed"
 			fi
@@ -505,7 +425,7 @@ function run_qe_effective_mass_calculation (){
 			else
 				echo
 				echo ' 提取 EM/VBM.dat 和 EM/CBM.dat...'
-				if qe_extract_band_edge_dat "$em_dir" "${em_dir}/band.out"; then
+				if qe_extract_band_edge_dat "$em_dir" "${em_dir}/band.out" "${em_dir}/${calc_prefix}.bands.in" --require-pair; then
 					extract_status="success"
 				else
 					extract_status="failed"

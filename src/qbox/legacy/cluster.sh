@@ -78,7 +78,7 @@ EOF
 
 function qe_cluster_generate_velocities (){
     local temp_dir="$1" symbols_file="$1/symbols" masses_file="$1/masses" sym
-    local mass element total_mass_amu vx vy vz e_ha total_mass_me dir_norm
+    local mass element
 
     echo
     echo ' 正在解析团簇/分子的原子符号....'
@@ -110,47 +110,16 @@ function qe_cluster_generate_velocities (){
         fi
         printf '%s\n' "$mass" >> "$masses_file" || return 1
     done < "$symbols_file"
-    total_mass_amu="$(awk '{sum += $1} END {printf "%.12f", sum}' "$masses_file")"
-
-    if ! awk -v M="$total_mass_amu" 'BEGIN{exit !(M>0)}'; then
-        echo
-        echo " 错误：无法计算团簇/分子总质量。解析得到的质量为 '$total_mass_amu'。"
-        return 1
-    fi
-
-    read -r vx vy vz e_ha total_mass_me dir_norm <<< "$(awk -v E="$cv_energy" -v DIR="$cv_direction" -v M="$total_mass_amu" '
-        BEGIN{
-            split(DIR,d," "); dx=d[1]+0.0; dy=d[2]+0.0; dz=d[3]+0.0;
-            norm=sqrt(dx*dx+dy*dy+dz*dz);
-            if(E<=0 || norm<=0){exit 3}
-            eha=E/27.211386245988;
-            mme=M*1822.888486209;
-            v=sqrt(2.0*eha/mme);
-            printf("%.12f %.12f %.12f %.12f %.12f %.12f", v*dx/norm, v*dy/norm, v*dz/norm, eha, mme, norm)
-        }')"
-
-    if [ -z "$vx" ]; then
-        echo
-        echo " 错误：动能或方向无效。Energy='${cv_energy}', direction='${cv_direction}'。"
-        echo ' 动能必须大于 0，方向必须为非零向量。'
-        rm -f "$symbols_file"
-        return 1
-    fi
-
-    {
-        echo 'ATOMIC_VELOCITIES a.u.'
-        awk -v vx="$vx" -v vy="$vy" -v vz="$vz" '{printf("%-4s %15.9f %15.9f %15.9f\n", $1, vx, vy, vz)}' "$symbols_file"
-    } > "$temp_dir/ATOMICs_VELOCITIES" || return 1
+    qbox_python -m qbox.io.md_velocities create "$symbols_file" "$masses_file" "$cv_energy" "$cv_direction" > "$temp_dir/ATOMICs_VELOCITIES" || return 1
     qbox_postprocess_install_output "$temp_dir/ATOMICs_VELOCITIES" ATOMICs_VELOCITIES || return 1
 
     echo
     echo " 总动能：${cv_energy} eV"
     echo " 速度方向：${cv_direction}"
-    echo " 团簇/分子总质量：${total_mass_amu} amu"
     echo " 输出文件：ATOMICs_VELOCITIES"
     echo
     echo ' 预览：'
-    head -n 8 ATOMICs_VELOCITIES
+    head -n 8 ATOMICs_VELOCITIES | cut -d '!' -f 1
     rm -f "$symbols_file"
 }
 function cluster_velocities (){
@@ -198,7 +167,7 @@ while true; do
             break;;
         "1")
             qe_read_field input_energy ' 请输入总动能，单位 eV，例如 200' || { [ "$?" = 125 ] && continue; return 1; }
-            if echo "$input_energy" | awk '{exit !($1>0)}'; then
+            if qbox_python -m qbox.io.md_velocities energy "$input_energy"; then
                 cv_energy="$input_energy"
             else
                 echo ' 无效动能。请输入正数。'
@@ -206,7 +175,7 @@ while true; do
             ;;
         "2")
             qe_read_field input_direction ' 请输入速度方向 x y z，例如 0 0 -1' || { [ "$?" = 125 ] && continue; return 1; }
-            if echo "$input_direction" | awk 'NF==3{exit !((($1+0)^2+($2+0)^2+($3+0)^2)>0)} NF!=3{exit 1}'; then
+            if qbox_python -m qbox.io.md_velocities direction "$input_direction"; then
                 cv_direction="$input_direction"
             else
                 echo ' 无效方向。请输入三个数字，并避免零向量。'

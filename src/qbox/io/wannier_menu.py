@@ -403,7 +403,7 @@ def _show_qe_progress(config, output):
             stages.append(f'{kind.upper()} 输入未找到')
             continue
         completed = '已完成' if stage.get('completed') else '未确认完成'
-        data = '保存数据存在' if stage.get('data_present') else '缺少保存数据'
+        data = '保存数据来源已核对' if stage.get('data_verified') else stage.get('data_note', '保存数据未确认')
         stages.append(f'{kind.upper()} {origin}（{completed}；{data}）')
     output('已有 QE 计算：' + '；'.join(stages) + '。')
 
@@ -1239,6 +1239,8 @@ def _pending_notice(files, output):
         if not name.endswith('.qbox.json'):
             continue
         config = json.loads(text).get('config', {})
+        if config.get('reference_warning'):
+            output(config['reference_warning'])
         note = (config.get('window_defaults') or {}).get('adjustment_note')
         if note:
             output(note)

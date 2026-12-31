@@ -4,8 +4,8 @@ def main(argv=None):
     """Run the workflow with explicit CLI-style arguments."""
     import sys
     _argv = [__file__, *(sys.argv[1:] if argv is None else argv)]
-    import re
-    import sys
+    from ..io.band_path import line_path, read_blocks
+    from ..io.band_sources import checked_sources, find_input
     from pathlib import Path
 
     import matplotlib as mpl
@@ -32,64 +32,34 @@ def main(argv=None):
         "savefig.pad_inches": 0.02,
     })
 
-    def read_blocks(path):
-        blocks = []
-        current = []
-        if not path.exists():
-            return blocks
-        for raw in path.read_text(errors="ignore").splitlines():
-            if raw.strip():
-                parts = raw.split()
-                if len(parts) >= 2:
-                    current.append((float(parts[0]), float(parts[1])))
-            elif current:
-                blocks.append(current)
-                current = []
-        if current:
-            blocks.append(current)
-        return blocks
-
-    def read_single_band(path):
-        blocks = read_blocks(path)
-        if not blocks:
-            return []
-        if len(blocks) == 1:
-            return blocks[0]
-        return [point for block in blocks for point in block]
-
-    def read_xcoords(path):
-        if not path.exists():
-            return []
-        coords = []
-        pattern = re.compile(r"high-symmetry point:.*?x coordinate\s+([-+]?\d*\.?\d+(?:[Ee][-+]?\d+)?)")
-        for line in path.read_text(errors="ignore").splitlines():
-            match = pattern.search(line)
-            if match:
-                coords.append(float(match.group(1)))
-        return coords
-
     bands = read_blocks(bands_file)
-    if not bands:
-        raise SystemExit("未能读取 bands.dat.gnu。")
-    vbm = read_single_band(vbm_file)
-    cbm = read_single_band(cbm_file)
+    vbm, cbm = (read_blocks(p, common=False) if p.is_file() else [] for p in (vbm_file, cbm_file))
+    path = None
+    try:
+        source = find_input(bands_file.parent)
+        checked_sources(bands_file, source, bands_out)
+        path = line_path(source, len(bands[0]))
+    except (OSError, KeyError, ValueError, TypeError) as exc:
+        print(f"警告：无法核实路径（{exc}），沿用文件横坐标。")
 
     fig, ax = plt.subplots(figsize=(3.35, 4.2), constrained_layout=True)
-    for block in bands:
-        ax.plot(
-            [x for x, _ in block],
-            [y for _, y in block],
-            color="#B8B8B8",
-            linewidth=0.45,
-            zorder=1,
-        )
+    if len(_argv) > 6 and _argv[6] == "2":
+        ax.set_title("Path envelopes at a manual reference", fontsize=8)
+    def plot(blocks, color, width, order, label=None):
+        for block in blocks:
+            if path and (len(block) != len(path.x) or any(
+                    abs(a[0] - b[0]) > 5.1e-7 for a, b in zip(block, bands[0]))):
+                raise ValueError("带边数据与能带路径不匹配")
+            x, y = zip(*block)
+            for section in path.slices() if path else (slice(None),):
+                ax.plot((path.x if path else x)[section], y[section], color=color,
+                        linewidth=width, label=label, zorder=order)
+                label = None
 
-    if vbm:
-        ax.plot([x for x, _ in vbm], [y for _, y in vbm], color="#C43B3B", linewidth=1.25, label="VBM.dat", zorder=3)
-    if cbm:
-        ax.plot([x for x, _ in cbm], [y for _, y in cbm], color="#1F5AA6", linewidth=1.25, label="CBM.dat", zorder=4)
-
-    xcoords = read_xcoords(bands_out)
+    plot(bands, "#B8B8B8", .45, 1)
+    plot(vbm, "#C43B3B", 1.25, 3, "VBM.dat")
+    plot(cbm, "#1F5AA6", 1.25, 4, "CBM.dat")
+    xcoords = path.ticks()[1] if path else []
     if xcoords:
         ax.set_xlim(xcoords[0], xcoords[-1])
         ax.set_xticks(xcoords)
@@ -101,7 +71,7 @@ def main(argv=None):
         if all_x:
             ax.set_xlim(min(all_x), max(all_x))
 
-    edge_values = [y for _, y in vbm] + [y for _, y in cbm]
+    edge_values = [y for block in vbm + cbm for _, y in block]
     if edge_values:
         ymin = min(edge_values) - 1.0
         ymax = max(edge_values) + 1.0

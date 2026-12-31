@@ -1,6 +1,57 @@
 #!/usr/bin/env bash
 # Internal compatibility module; source via legacy/load.sh.
 
+# Back up changes, leave identical inputs untouched and report the decision
+# explicitly so coarse timestamps cannot revive a previous calculation.
+function qe_refresh_calculation_input (){
+	local result="$1" target="$2" backup=""
+	shift 2
+	if [ -f "$target" ]; then
+		backup="$(mktemp -- "$target.previous.XXXXXXXX")" || return 1
+		cp -p -- "$target" "$backup" || { rm -f -- "$backup"; return 1; }
+	fi
+	if ! qe_atomic_rewrite "$target" "$@"; then
+		[ -z "$backup" ] || rm -f -- "$backup"
+		return 1
+	fi
+	if [ -n "$backup" ] && cmp -s -- "$target" "$backup"; then
+		rm -f -- "$backup" || return 1
+		printf -v "$result" '%s' 0
+	else
+		[ -z "$backup" ] || echo " $target 与本轮设置不同，已更新输入并保留原文件 $backup。"
+		printf -v "$result" '%s' 1
+	fi
+}
+
+function qe_render_projection_input (){
+	qbox_python -m qbox.io.projection_inputs render "$@"
+}
+
+function qe_render_new_projection_input (){
+	local candidate
+	candidate="$("$4" "$1")" || return 1
+	qbox_python -m qbox.io.projection_inputs generate "$1" "$2" "$3" "${@:5}" <<< "$candidate"
+}
+
+function qe_review_old_projection_input (){
+	local result="$1" input="$2" source="$3" kind="$4" mode="$5" decision keep
+	shift 5
+	decision="$(qbox_python -m qbox.io.projection_inputs review "$input" "$source" "$kind" "${nscf_status:-}" "$@")" || return 1
+	case "$decision" in
+		new) printf -v "$result" 1; return 0 ;;
+		keep) printf -v "$result" 0; return 0 ;;
+		review) ;;
+		*) return 1 ;;
+	esac
+	if [ "$mode" = batch ]; then
+		echo " 无法自动判定旧能量窗。请用 QE_PDOS_EMIN 和 QE_PDOS_EMAX 指定要保留的绝对边界，或移走旧输入后重新生成。" >&2
+		return 1
+	fi
+	qe_prompt_yes_no keep " NSCF 已更新，保留 $input 中的绝对能量窗吗？" \
+		"否，备份旧输入后重新设置投影参数" "是，保留设置并检查保存目录及网格" || return 1
+	if [ "$keep" = yes ]; then printf -v "$result" 0; else printf -v "$result" 1; fi
+}
+
 function qe_prompt_default (){
 	local prompt default_value value
 	prompt="$1"
@@ -10,187 +61,123 @@ function qe_prompt_default (){
 		return $?
 	fi
 	echo "$prompt" >&2
-	read value
+	read -r value || return 1
 	if [ -z "$value" ]; then
 		value="$default_value"
 	fi
 	echo "$value"
 }
 
-function qe_read_fermi_energy_from_outputs (){
-	local file fermi
-	for file in nscf.out scf.out; do
-		if [ ! -f "$file" ]; then
-			continue
-		fi
-			fermi=`awk '
-				/the Fermi energy is/ {val=$(NF-1)}
-				/highest occupied/ {
-					for(i=1;i<=NF;i++){
-						if($i ~ /^[-+]?[0-9]*\.?[0-9]+$/){val=$i; break}
-					}
-				}
-			END{if(val!="") print val}
-		' "$file"`
-		if echo "$fermi" | awk '$1 ~ /^[-+]?[0-9]*\.?[0-9]+$/ {exit 0} {exit 1}'; then
-			echo "$fermi"
-			return 0
-		fi
-	done
-	return 1
-}
-
 function qe_default_dos_energy_window (){
-	local fermi_energy
-	fermi_energy=`qe_read_fermi_energy_from_outputs`
-	if echo "$fermi_energy" | awk '$1 ~ /^[-+]?[0-9]*\.?[0-9]+$/ {exit 0} {exit 1}'; then
-		awk -v ef="$fermi_energy" 'BEGIN{printf "%.3f %.3f\n", ef-10.0, ef+10.0}'
-	else
-		echo "-20 20"
-	fi
+	qbox_python -m qbox.io.projection_inputs dos-window "${1:-}" "${2:-}"
 }
 
 function qe_write_pdos_input (){
-	local calc_prefix pdos_input pdos_type emin emax deltae degauss fermi_energy default_emin default_emax
+	local calc_prefix pdos_input pdos_type emin emax deltae degauss bounds default_emin default_emax
+	local lower=fixed upper=fixed
 	calc_prefix="$1"
 	pdos_input="$2"
 
 	qe_print_input_generation_header "$pdos_input" "projwfc.x / PDOS"
-	echo " 缺少 ${pdos_input}，将生成 projwfc.x 输入文件。"
+	echo " 将生成 projwfc.x 输入文件 ${pdos_input}。"
 	qe_menu_read pdos_type 'PDOS 体系类型' '' '' \
-		'  1) 非金属/有带隙掺杂体系（tetrahedra；不写 degauss）' \
+		'  1) 沿用 NSCF 的积分设置（四面体法需 NSCF 已设 tetrahedra）' \
 		'  2) 金属/费米面穿过能带掺杂体系（smearing 展宽）' || return $?
 	while [ "$pdos_type" != "1" ] && [ "$pdos_type" != "2" ]; do
 		echo ' 请输入 1 或 2。'
 		read -r pdos_type || return 1
 	done
 
-	fermi_energy=`qe_read_fermi_energy_from_outputs`
-	if echo "$fermi_energy" | awk '$1 ~ /^[-+]?[0-9]*\.?[0-9]+$/ {exit 0} {exit 1}'; then
-		default_emin=`awk -v ef="$fermi_energy" 'BEGIN{printf "%.3f", ef-10.0}'`
-		default_emax=`awk -v ef="$fermi_energy" 'BEGIN{printf "%.3f", ef+10.0}'`
-		echo " 已读取 Fermi level：${fermi_energy} eV；PDOS 默认能量范围设置为 Fermi level 上下 10 eV。"
-	else
-		default_emin="-20"
-		default_emax="20"
-		echo " 警告：未能读取 Fermi level；PDOS 默认能量范围回退为 -20 到 20 eV。"
-	fi
+	bounds="$(qe_default_dos_energy_window "$calc_prefix")" || return 1
+	read -r default_emin default_emax <<< "$bounds"
 
-	emin=`qe_prompt_default " 请输入 PDOS 能量下限 Emin，直接回车使用 ${default_emin}。" "$default_emin"` || return $?
-	emax=`qe_prompt_default " 请输入 PDOS 能量上限 Emax，直接回车使用 ${default_emax}。" "$default_emax"` || return $?
+	qe_read_field emin " 请输入 PDOS 能量下限 Emin。回车跟随参考能（当前 $default_emin eV），输入数值固定下限。" || return $?
+	qe_read_field emax " 请输入 PDOS 能量上限 Emax。回车跟随参考能（当前 $default_emax eV），输入数值固定上限。" || return $?
+	if [ -z "$emin" ]; then emin="$default_emin"; lower=-10; fi
+	if [ -z "$emax" ]; then emax="$default_emax"; upper=10; fi
 	deltae=`qe_prompt_default ' 请输入能量间隔 DeltaE，直接回车使用 0.01。' '0.01'` || return $?
-
-	mkdir -p "$(dirname "$pdos_input")"
-	{
-		echo '&PROJWFC'
-		echo "   prefix          = '${calc_prefix}'"
-		echo "   outdir          = './tmp'"
-		echo "   filpdos         = 'PDOS/pdos.dat'"
-		if [ "$pdos_type" == "1" ]; then
-			:
-		else
-			degauss=`qe_prompt_default ' 请输入 smearing 展宽 degauss，单位 Ry，直接回车使用 0.01。' '0.01'` || return $?
-			echo "   ngauss          = 0"
-			echo "   degauss         = ${degauss}"
-		fi
-		echo "   DeltaE          = ${deltae}"
-		echo "   Emin            = ${emin}"
-		echo "   Emax            = ${emax}"
-		echo ' /'
-	} > "$pdos_input"
+	if [ "$pdos_type" = 2 ]; then
+		degauss=`qe_prompt_default ' 请输入 smearing 展宽 degauss，单位 Ry，直接回车使用 0.01。' '0.01'` || return $?
+	fi
+	mkdir -p "$(dirname "$pdos_input")" || return 1
+	qe_refresh_calculation_input projection_changed "$pdos_input" qe_render_new_projection_input \
+		"$calc_prefix.nscf.in" pdos qe_render_workflow_pdos_input || return 1
 
 	echo
 	echo " 已生成 ${pdos_input}。"
 }
 
-function qe_render_pdos_batch_pw (){
-	local infile="$1"
-	local ecutwfc="$2"
-	local ecutrho="$3"
-	local conv_thr="$4"
-	local degauss="$5"
-	awk -v ew="$ecutwfc" -v er="$ecutrho" -v ct="$conv_thr" -v dg="$degauss" '
-	  BEGIN{section=""; sw=sr=ns=oc=sm=dgdone=cv=0}
-	  /^[[:space:]]*&/ {
-	    line=tolower($0)
-	    if(line ~ /&system/) section="system"
-	    else if(line ~ /&electrons/) section="electrons"
-	    else section="other"
-	    print; next
-	  }
-	  /^[[:space:]]*\/[[:space:]]*$/ {
-	    if(section=="system") {
-	      if(!sw) print "   ecutwfc         = " ew
-	      if(!sr) print "   ecutrho         = " er
-	      if(!ns) print "   nspin           = 1"
-	      if(!oc) print "   occupations     = '\''smearing'\''"
-	      if(!sm) print "   smearing        = '\''marzari-vanderbilt'\''"
-	      if(!dgdone) print "   degauss         = " dg
-	    } else if(section=="electrons" && !cv) {
-	      print "   conv_thr        = " ct
-	    }
-	    print; section=""; next
-	  }
-	  section=="system" && /^[[:space:]]*ecutwfc[[:space:]]*=/ {print "   ecutwfc         = " ew; sw=1; next}
-	  section=="system" && /^[[:space:]]*ecutrho[[:space:]]*=/ {print "   ecutrho         = " er; sr=1; next}
-	  section=="system" && /^[[:space:]]*nspin[[:space:]]*=/ {print "   nspin           = 1"; ns=1; next}
-	  section=="system" && /^[[:space:]]*occupations[[:space:]]*=/ {print "   occupations     = '\''smearing'\''"; oc=1; next}
-	  section=="system" && /^[[:space:]]*smearing[[:space:]]*=/ {print "   smearing        = '\''marzari-vanderbilt'\''"; sm=1; next}
-	  section=="system" && /^[[:space:]]*degauss[[:space:]]*=/ {print "   degauss         = " dg; dgdone=1; next}
-	  section=="system" && /^[[:space:]]*(starting_magnetization|tot_magnetization)[[:space:]_(]/ {next}
-	  section=="electrons" && /^[[:space:]]*conv_thr[[:space:]]*=/ {print "   conv_thr        = " ct; cv=1; next}
-	  {print}
-	' "$infile"
+function qe_render_workflow_pdos_input (){
+	qbox_python -m qbox.io.projection_inputs pdos-values "$emin" "$emax" "$deltae" "${degauss:-}" || return 1
+	echo '&PROJWFC'
+	echo "   prefix          = '$calc_prefix'"
+	echo "   outdir          = './tmp'"
+	echo "   filpdos         = 'PDOS/pdos.dat'"
+	if [ -n "${degauss:-}" ]; then
+		echo "   ngauss          = 0"
+		echo "   degauss         = $degauss"
+	fi
+	echo "   DeltaE          = $deltae"
+	echo "   Emin            = $emin"
+	echo "   Emax            = $emax"
+	echo ' /'
+	echo "! qbox-window emin $emin $lower"
+	echo "! qbox-window emax $emax $upper"
 }
 
-function qe_prepare_pdos_batch_pw_input (){
-	local infile="$1"
+function qe_render_pdos_batch_pw (){
 	local ecutwfc="${QE_PDOS_ECUTWFC:-45}"
 	local ecutrho="${QE_PDOS_ECUTRHO:-450}"
 	local conv_thr="${QE_PDOS_CONV_THR:-1.D-7}"
 	local degauss="${QE_PDOS_DEGAUSS:-0.01}"
-
-	[ -f "$infile" ] || { echo " 错误：未找到输入文件 $infile。" >&2; return 1; }
-	if ! echo "$ecutwfc $ecutrho $degauss" | awk 'NF==3 && $1>0 && $2>0 && $3>0 {exit 0} {exit 1}'; then
-		echo ' 错误：QE_PDOS_ECUTWFC、QE_PDOS_ECUTRHO 或 QE_PDOS_DEGAUSS 不是正数。' >&2
-		return 1
+	if [ "$#" -gt 0 ]; then
+		echo " 批处理新建 $1 使用 nspin=1、Marzari–Vanderbilt 展宽 $degauss Ry，截断能为 $ecutwfc 和 $ecutrho Ry。" >&2
 	fi
-	if ! echo "$conv_thr" | awk 'NF==1 && $1 ~ /^[0-9.]+([dDeE][-+]?[0-9]+)?$/ {exit 0} {exit 1}'; then
-		echo " 错误：QE_PDOS_CONV_THR 无效：$conv_thr" >&2
-		return 1
-	fi
+	qbox_python -m qbox.io.projection_inputs batch-pw "$ecutwfc" "$ecutrho" "$conv_thr" "$degauss" "$@"
+}
 
-	qe_atomic_rewrite "$infile" qe_render_pdos_batch_pw "$ecutwfc" "$ecutrho" "$conv_thr" "$degauss"
+function qe_prepare_pdos_batch_pw_input (){
+	[ -f "$1" ] || { echo " 错误：未找到输入文件 $1。" >&2; return 1; }
+	qe_atomic_rewrite "$1" qe_render_pdos_batch_pw
 }
 
 function qe_write_pdos_input_batch (){
 	local calc_prefix="$1"
 	local pdos_input="$2"
-	local default_emin default_emax emin emax deltae degauss
+	local bounds default_emin default_emax emin emax deltae degauss
+	local lower=-10 upper=10
 
-	read default_emin default_emax <<< `qe_default_dos_energy_window`
+	bounds="$(qe_default_dos_energy_window "$calc_prefix")" || return 1
+	read -r default_emin default_emax <<< "$bounds"
 	emin="${QE_PDOS_EMIN:-$default_emin}"
 	emax="${QE_PDOS_EMAX:-$default_emax}"
 	deltae="${QE_PDOS_DELTAE:-0.01}"
 	degauss="${QE_PDOS_DEGAUSS:-0.01}"
-	if ! echo "$emin $emax $deltae $degauss" | awk 'NF==4 && $1<$2 && $3>0 && $4>0 {exit 0} {exit 1}'; then
-		echo ' 错误：PDOS能量范围、DeltaE或degauss参数无效。' >&2
-		return 1
-	fi
-	mkdir -p "$(dirname "$pdos_input")"
-	{
-		echo '&PROJWFC'
-		echo "   prefix          = '${calc_prefix}'"
-		echo "   outdir          = './tmp'"
-		echo "   filpdos         = 'PDOS/pdos.dat'"
-		echo '   ngauss          = 0'
-		echo "   degauss         = ${degauss}"
-		echo "   DeltaE          = ${deltae}"
-		echo "   Emin            = ${emin}"
-		echo "   Emax            = ${emax}"
-		echo ' /'
-	} > "$pdos_input"
+	[ -z "${QE_PDOS_EMIN:-}" ] || lower=fixed
+	[ -z "${QE_PDOS_EMAX:-}" ] || upper=fixed
+	mkdir -p "$(dirname "$pdos_input")" || return 1
+	qe_refresh_calculation_input projection_changed "$pdos_input" qe_render_new_projection_input \
+		"$calc_prefix.nscf.in" pdos qe_render_workflow_pdos_input "${overrides[@]}" || return 1
 	echo " 已生成批处理PDOS输入：$pdos_input"
+}
+
+function qe_pdos_reusable (){
+	# The record binds raw filenames and contents even after cleanPDOS moves them.
+	qe_output_success PDOS/pdos.out && qbox_python -m qbox.io.projection_provenance pdos check "$1"
+}
+
+function qe_finish_pdos_stage (){
+	qe_pdos_output_success "$1" && qbox_python -m qbox.io.projection_provenance pdos finish "$1" "$2"
+}
+
+function qe_run_pdos_stage (){
+	local token
+	token="$(qbox_python -m qbox.io.projection_provenance pdos begin "$2")" && qe_clean_pdos_generated_outputs || {
+		printf -v "$1" '%s' failed
+		return 1
+	}
+	qe_run_stage "$1" . PDOS/pdos.out qe_finish_pdos_stage "$2" "$token" -- \
+		mpirun -np "$3" projwfc.x -in PDOS/pdos.in
 }
 
 function run_qe_pdos_batch_stage (){
@@ -201,6 +188,8 @@ function run_qe_pdos_batch_stage (){
 	local recalc="${QE_PDOS_RECALCULATE:-0}"
 	local zero_reference="${QE_PDOS_ZERO_REFERENCE:-fermi}"
 	local scf_input nscf_input pdos_input plot_prefix stage_status
+	local projection_changed=0 projection_created=0
+	local -a overrides=("${QE_PDOS_EMIN:-}" "${QE_PDOS_EMAX:-}" "${QE_PDOS_DELTAE:-}" "${QE_PDOS_DEGAUSS:-}")
 
 	case "$stage" in prepare|scf|nscf|projwfc|post|all) ;; *) echo " 错误：未知QE_PDOS_STAGE：$stage" >&2; return 2 ;; esac
 	if [ -z "$calc_prefix" ] || echo "$calc_prefix" | grep -q '/'; then
@@ -227,19 +216,24 @@ function run_qe_pdos_batch_stage (){
 	fi
 
 	if [ "$stage" == "prepare" ]; then
-		if [ -z "$structure_file" ] || [ ! -f "$structure_file" ]; then
-			structure_file=`qe_find_structure_for_prefix "$calc_prefix"`
+		if [ ! -f "$scf_input" ] || [ ! -f "$nscf_input" ]; then
+			# Validate batch overrides before pwin creates either input.
+			qe_render_pdos_batch_pw || return 1
+			if [ -z "$structure_file" ] || [ ! -f "$structure_file" ]; then
+				structure_file=`qe_find_structure_for_prefix "$calc_prefix"`
+			fi
+			[ -n "$structure_file" ] && [ -f "$structure_file" ] || {
+				echo " 错误：未找到批处理结构文件：$structure_file" >&2
+				return 1
+			}
 		fi
-		[ -n "$structure_file" ] && [ -f "$structure_file" ] || {
-			echo " 错误：未找到批处理结构文件：$structure_file" >&2
-			return 1
-		}
-		mkdir -p PDOS
+		mkdir -p PDOS || return 1
 		if [ ! -f "$scf_input" ]; then
 			QE_GENERATE_PWIN_COMPACT=1 PWIN_DEFAULT_PSEUDOLIB=PD04 \
 			PWIN_DEFAULT_SCF_CONV_THR="${QE_PDOS_CONV_THR:-1.D-7}" \
 			PWIN_DEFAULT_ODD_ELECTRON_DEGAUSS="${QE_PDOS_DEGAUSS:-0.01}" \
 			qe_generate_pwin_for_task "$calc_prefix" energy "$scf_input" "$structure_file" || return 1
+			qe_prepare_pdos_batch_pw_input "$scf_input" || return 1
 		fi
 		if [ ! -f "$nscf_input" ]; then
 			QE_GENERATE_PWIN_COMPACT=1 PWIN_DEFAULT_PSEUDOLIB=PD04 \
@@ -247,9 +241,9 @@ function run_qe_pdos_batch_stage (){
 			PWIN_DEFAULT_BANDS_NBND_FACTOR="${QE_PDOS_NBND_FACTOR:-1.2}" \
 			PWIN_DEFAULT_ODD_ELECTRON_DEGAUSS="${QE_PDOS_DEGAUSS:-0.01}" \
 			qe_generate_pwin_for_task "$calc_prefix" nscf "$nscf_input" "$structure_file" || return 1
+			qe_prepare_pdos_batch_pw_input "$nscf_input" || return 1
 		fi
-		qe_prepare_pdos_batch_pw_input "$scf_input" || return 1
-		qe_prepare_pdos_batch_pw_input "$nscf_input" || return 1
+		qbox_python -m qbox.io.execution pair "$scf_input" "$nscf_input" nscf || return 1
 		echo " 批处理PDOS输入准备完成：$scf_input、$nscf_input"
 		return 0
 	fi
@@ -259,14 +253,14 @@ function run_qe_pdos_batch_stage (){
 		return 1
 	}
 
+	qbox_python -m qbox.io.execution pair "$scf_input" "$nscf_input" nscf || return 1
 	case "$stage" in
 		scf)
 			if [ "$recalc" != "1" ] && qe_output_success_for_prefix scf.out "$calc_prefix"; then
 				echo ' SCF已有成功结果，跳过。'; return 0
 			fi
 			qe_ensure_runtime_for mpirun pw.x || return 1
-			qe_run_stage stage_status . scf.out qe_output_success_for_prefix scf.out "$calc_prefix" -- \
-				mpirun -np "$np" pw.x -in "$scf_input"
+			qe_run_pw_stage stage_status . scf.out "$np" "$scf_input" "$calc_prefix" scf
 			;;
 		nscf)
 			qe_output_success_for_prefix scf.out "$calc_prefix" || { echo ' 错误：SCF尚未成功。' >&2; return 1; }
@@ -274,26 +268,25 @@ function run_qe_pdos_batch_stage (){
 				echo ' NSCF已有成功结果，跳过。'; return 0
 			fi
 			qe_ensure_runtime_for mpirun pw.x || return 1
-			qe_run_stage stage_status . nscf.out qe_output_success_for_prefix nscf.out "$calc_prefix" -- \
-				mpirun -np "$np" pw.x -in "$nscf_input"
+			qe_run_pw_stage stage_status . nscf.out "$np" "$nscf_input" "$calc_prefix" nscf
 			;;
 		projwfc)
 			qe_output_success_for_prefix nscf.out "$calc_prefix" || { echo ' 错误：NSCF尚未成功。' >&2; return 1; }
-			if [ "$recalc" != "1" ] && qe_pdos_output_success "$calc_prefix"; then
+			qe_review_old_projection_input projection_created "$pdos_input" "$nscf_input" pdos batch "${overrides[@]}" || return 1
+			if (( projection_created )); then
+				qe_write_pdos_input_batch "$calc_prefix" "$pdos_input" || return 1
+			else
+				qe_refresh_calculation_input projection_changed "$pdos_input" qe_render_projection_input "$nscf_input" pdos "${overrides[@]}" || return 1
+			fi
+			if [ "$recalc" != "1" ] && (( !projection_changed && !projection_created )) && qe_pdos_reusable "$calc_prefix"; then
 				echo ' projwfc已有成功结果，跳过。'; return 0
 			fi
-			if [ ! -f "$pdos_input" ] || ! qe_pdos_input_matches_prefix "$pdos_input" "$calc_prefix"; then
-				qe_write_pdos_input_batch "$calc_prefix" "$pdos_input" || return 1
-			fi
 			qe_ensure_runtime_for mpirun projwfc.x || return 1
-			if [ "$recalc" == "1" ]; then
-				qe_clean_pdos_generated_outputs || return 1
-			fi
-			qe_run_stage stage_status . PDOS/pdos.out qe_pdos_output_success "$calc_prefix" -- \
-				mpirun -np "$np" projwfc.x -in "$pdos_input"
+			qe_run_pdos_stage stage_status "$calc_prefix" "$np"
 			;;
 		post)
-			qe_pdos_output_success "$calc_prefix" || { echo ' 错误：projwfc尚未成功。' >&2; return 1; }
+			qe_pdos_reusable "$calc_prefix" || { echo ' 请先运行本次作业的 projwfc 阶段。' >&2; return 1; }
+			qbox_python -m qbox.io.projection_inputs check "$pdos_input" "$nscf_input" pdos "${overrides[@]}" || { echo ' 请先更新 projwfc 阶段。' >&2; return 1; }
 			qe_ensure_runtime_for sumpdos.x || return 1
 			if ! qe_pdos_clean_success; then
 				qe_run_stage stage_status PDOS /dev/null qe_pdos_clean_success -- qe_builtin_clean_pdos || return 1
@@ -303,7 +296,7 @@ function run_qe_pdos_batch_stage (){
 			fi
 			if ! qe_pdos_plot_success "$plot_prefix"; then
 				qe_run_stage stage_status PDOS/ATOM_PDOS /dev/null qe_pdos_plot_success "$plot_prefix" -- \
-					qe_builtin_plot_pdos --output-prefix "$plot_prefix" \
+					qe_builtin_plot_pdos --output-prefix "$plot_prefix" --calc-prefix "$calc_prefix" \
 					--zero-reference "$zero_reference" --fermi-from ../../nscf.out ../../scf.out || return 1
 			fi
 			qe_pdos_clean_success && qe_pdos_sum_success && qe_pdos_plot_success "$plot_prefix"
@@ -316,7 +309,7 @@ function run_qe_pdos_calculation (){
 	local scf_input nscf_input pdos_input
 	local scf_status nscf_status pdos_status clean_status sum_status plot_status
 	local scf_command nscf_command pdos_command clean_command sum_command plot_command
-	local old_fname1 old_prefix
+	local projection_changed=0 projection_created=0
 	local recalc_completed stage_rc all_pdos_steps_done
 	local recommended_scf_threads recommended_nscf_threads recommended_projwfc_threads atom_count
 	local pdos_zero_reference plot_prefix
@@ -328,7 +321,8 @@ function run_qe_pdos_calculation (){
 		return 1
 	fi
 	all_pdos_steps_done=0
-	if [ "$recalc_completed" == "no" ] && qe_output_success_for_prefix scf.out "$calc_prefix" && qe_output_success_for_prefix nscf.out "$calc_prefix" && qe_pdos_output_success "$calc_prefix" && qe_pdos_clean_success && qe_pdos_sum_success; then
+	if [ "$recalc_completed" == "no" ] && qe_pdos_reusable "$calc_prefix" && qe_pdos_clean_success && qe_pdos_sum_success &&
+		qbox_python -m qbox.io.projection_inputs check PDOS/pdos.in "$calc_prefix.nscf.in" pdos; then
 		all_pdos_steps_done=1
 	fi
 	if [ "$all_pdos_steps_done" != "1" ]; then
@@ -356,20 +350,14 @@ function run_qe_pdos_calculation (){
 	pdos_zero_reference=`qe_prompt_energy_reference "态密度图"` || return $?
 	plot_prefix="${calc_prefix}_${pdos_zero_reference}"
 
-	mkdir -p PDOS
+	mkdir -p PDOS || return 1
 	scf_input="${calc_prefix}.scf.in"
 	nscf_input="${calc_prefix}.nscf.in"
 	pdos_input="PDOS/pdos.in"
 	if [ ! -f "$pdos_input" ] && [ -f "pdos.in" ]; then
 		echo
 		echo " 检测到当前目录已有 pdos.in，将复制为 ${pdos_input} 并调整 filpdos 路径。"
-		cp pdos.in "$pdos_input"
-		qe_prepare_pdos_input_for_pdos_dir "$pdos_input"
-	fi
-	if [ -f "$pdos_input" ] && ! qe_pdos_input_matches_prefix "$pdos_input" "$calc_prefix"; then
-		echo
-		echo " 检测到 ${pdos_input} 的 prefix 与当前前缀 '${calc_prefix}' 不一致，将重新生成。"
-		rm -f "$pdos_input"
+		cp -p -- pdos.in "$pdos_input" || return 1
 	fi
 
 	if [ ! -f "$scf_input" ]; then
@@ -400,12 +388,13 @@ function run_qe_pdos_calculation (){
 		return 1
 	fi
 
-	if [ "$recalc_completed" == "yes" ]; then
-		echo " 将旧的 PDOS 输出移入时间戳备份目录。"
-		qe_clean_pdos_generated_outputs || return 1
-	fi
+	qbox_python -m qbox.io.execution pair "$scf_input" "$nscf_input" nscf || return 1
 
 	if [ "$all_pdos_steps_done" == "1" ]; then
+		qe_pdos_reusable "$calc_prefix" || {
+			echo ' 设置期间 PDOS 或上游结果已改变，请重新选择计算。' >&2
+			return 1
+		}
 		scf_command="跳过：已有成功的 scf.out 和 tmp/${calc_prefix}.save"
 		nscf_command="跳过：已有成功的 nscf.out 和 tmp/${calc_prefix}.save"
 		pdos_command="跳过：已有成功的 PDOS 输出"
@@ -416,22 +405,21 @@ function run_qe_pdos_calculation (){
 	fi
 	clean_command="cd PDOS && qe_builtin_clean_pdos"
 	sum_command="cd PDOS/ATOM_PDOS && qe_builtin_sumdos"
-	plot_command="cd PDOS/ATOM_PDOS && qe_builtin_plot_pdos --output-prefix ${plot_prefix} --zero-reference ${pdos_zero_reference} --fermi-from ../../nscf.out ../../scf.out"
+	plot_command="cd PDOS/ATOM_PDOS && qe_builtin_plot_pdos --output-prefix ${plot_prefix} --calc-prefix ${calc_prefix} --zero-reference ${pdos_zero_reference} --fermi-from ../../nscf.out ../../scf.out"
 
 	echo
-	if [ "$recalc_completed" == "no" ] && qe_output_success_for_prefix scf.out "$calc_prefix"; then
+	if [ "$all_pdos_steps_done" = 1 ] || { [ "$recalc_completed" == "no" ] && qe_output_success_for_prefix scf.out "$calc_prefix"; }; then
 		echo " 跳过 SCF 计算：已有成功的 scf.out。"
 		scf_status="skipped"
 	else
 		echo " 开始 SCF 计算：${scf_command}"
-		qe_run_stage scf_status . scf.out qe_output_success scf.out -- \
-			mpirun -np "$pw_threads" pw.x -in "$scf_input"
+		qe_run_pw_stage scf_status . scf.out "$pw_threads" "$scf_input" "$calc_prefix" scf
 		stage_rc=$?
 		case "$stage_rc" in 0|1) ;; *) return "$stage_rc" ;; esac
 	fi
 
 	echo
-	if [ "$recalc_completed" == "no" ] && qe_output_success_for_prefix nscf.out "$calc_prefix"; then
+	if [ "$all_pdos_steps_done" = 1 ] || { [ "$scf_status" == "skipped" ] && qe_output_success_for_prefix nscf.out "$calc_prefix"; }; then
 		echo " 跳过 NSCF 计算：已有成功的 nscf.out。"
 		nscf_status="skipped"
 	elif [ "$scf_status" == "failed" ]; then
@@ -439,24 +427,21 @@ function run_qe_pdos_calculation (){
 		nscf_status="failed"
 	else
 		echo " 开始 NSCF 计算：${nscf_command}"
-		qe_run_stage nscf_status . nscf.out qe_output_success nscf.out -- \
-			mpirun -np "$nscf_threads" pw.x -in "$nscf_input"
+		qe_run_pw_stage nscf_status . nscf.out "$nscf_threads" "$nscf_input" "$calc_prefix" nscf
 		stage_rc=$?
 		case "$stage_rc" in 0|1) ;; *) return "$stage_rc" ;; esac
 	fi
 
-	if [ "$nscf_status" != "failed" ]; then
-		if [ "$recalc_completed" == "yes" ] || [ ! -f "$pdos_input" ]; then
-			if [ "$recalc_completed" == "yes" ] && [ -f "$pdos_input" ]; then
-				echo
-				echo " 将根据最新 Fermi level 重新生成 ${pdos_input}。"
-				rm -f "$pdos_input"
-			fi
+	if [ "$nscf_status" != failed ] && [ "$all_pdos_steps_done" != 1 ]; then
+		qe_review_old_projection_input projection_created "$pdos_input" "$nscf_input" pdos interactive || return 1
+		if (( projection_created )); then
 			qe_write_pdos_input "$calc_prefix" "$pdos_input" || {
 				echo
 				echo ' 错误：PDOS 输入文件生成失败，已停止 PDOS 计算。'
 				return 1
 			}
+		else
+			qe_refresh_calculation_input projection_changed "$pdos_input" qe_render_projection_input "$nscf_input" pdos || return 1
 		fi
 	fi
 
@@ -467,7 +452,7 @@ function run_qe_pdos_calculation (){
 	fi
 
 	echo
-	if [ "$recalc_completed" == "no" ] && qe_pdos_output_success "$calc_prefix"; then
+	if [ "$all_pdos_steps_done" = 1 ] || { [ "$nscf_status" == "skipped" ] && (( !projection_changed && !projection_created )) && qe_pdos_reusable "$calc_prefix"; }; then
 		echo " 跳过 projwfc.x PDOS 计算：已有成功的 PDOS 输出。"
 		pdos_status="skipped"
 	elif [ "$nscf_status" == "failed" ]; then
@@ -475,14 +460,13 @@ function run_qe_pdos_calculation (){
 		pdos_status="failed"
 	else
 		echo " 开始 projwfc.x PDOS 计算：${pdos_command}"
-		qe_run_stage pdos_status . PDOS/pdos.out qe_pdos_output_success "$calc_prefix" -- \
-			mpirun -np "$projwfc_threads" projwfc.x -in "$pdos_input"
+		qe_run_pdos_stage pdos_status "$calc_prefix" "$projwfc_threads"
 		stage_rc=$?
 		case "$stage_rc" in 0|1) ;; *) return "$stage_rc" ;; esac
 	fi
 
 	echo
-	if [ "$recalc_completed" == "no" ] && qe_pdos_output_success "$calc_prefix" && qe_pdos_clean_success; then
+	if [ "$pdos_status" == "skipped" ] && qe_pdos_clean_success; then
 		echo " 跳过 cleanPDOS：已有 PDOS/ATOM_PDOS 原始 PDOS 文件。"
 		clean_status="skipped"
 	elif [ "$pdos_status" == "failed" ]; then
@@ -497,7 +481,7 @@ function run_qe_pdos_calculation (){
 	fi
 
 	echo
-	if [ "$recalc_completed" == "no" ] && qe_pdos_output_success "$calc_prefix" && qe_pdos_sum_success; then
+	if [ "$clean_status" == "skipped" ] && qe_pdos_sum_success; then
 		echo " 跳过 sumdos：已有汇总 PDOS 数据。"
 		sum_status="skipped"
 	elif [ "$clean_status" == "failed" ]; then
@@ -518,7 +502,7 @@ function run_qe_pdos_calculation (){
 	else
 		echo " 绘制 PDOS 图：${plot_command}"
 		qe_run_stage plot_status PDOS/ATOM_PDOS /dev/null qe_pdos_plot_success "$plot_prefix" -- \
-			qe_builtin_plot_pdos --output-prefix "$plot_prefix" --zero-reference "$pdos_zero_reference" --fermi-from ../../nscf.out ../../scf.out
+			qe_builtin_plot_pdos --output-prefix "$plot_prefix" --calc-prefix "$calc_prefix" --zero-reference "$pdos_zero_reference" --fermi-from ../../nscf.out ../../scf.out
 		stage_rc=$?
 		case "$stage_rc" in 0|1) ;; *) return "$stage_rc" ;; esac
 	fi
@@ -552,17 +536,18 @@ function run_qe_pdos_calculation (){
 
 function redraw_qe_pdos_plot (){
 	local calc_prefix pdos_zero_reference plot_prefix plot_command plot_status
-	local plot_scope pdos_dir fermi_from_args
+	local plot_scope pdos_dir
+	local -a fermi_from_args
 
 	echo
 	echo ' 该功能只重绘已有 PDOS 图，不重新运行 scf/nscf/projwfc/cleanPDOS/sumdos。'
 	plot_scope=`qe_prompt_plot_data_scope "PDOS 图"` || return $?
 	if [ "$plot_scope" == "calcdir" ]; then
 		pdos_dir="PDOS/ATOM_PDOS"
-		fermi_from_args="../../nscf.out ../../scf.out"
+		fermi_from_args=("$PWD/nscf.out" "$PWD/scf.out")
 	else
 		pdos_dir="."
-		fermi_from_args="nscf.out scf.out ../nscf.out ../scf.out ../../nscf.out ../../scf.out"
+		fermi_from_args=(nscf.out scf.out ../nscf.out ../scf.out ../../nscf.out ../../scf.out)
 	fi
 
 	if [ ! -d "$pdos_dir" ]; then
@@ -590,13 +575,23 @@ function redraw_qe_pdos_plot (){
 	fi
 
 	calc_prefix=`qe_prompt_calc_prefix` || return $?
+	if [ "$plot_scope" == "calcdir" ] && [ -f PDOS/pdos.in ] && ! qe_pdos_input_matches_prefix PDOS/pdos.in "$calc_prefix"; then
+		echo ' 错误：PDOS/pdos.in 的 prefix 与所选计算不一致。' >&2
+		return 1
+	fi
 	pdos_zero_reference=`qe_prompt_energy_reference "态密度图"` || return $?
+	if [ "$pdos_zero_reference" = none ]; then
+		fermi_from_args=()
+	else
+		qe_projection_pick_reference pdos "$pdos_dir" "$calc_prefix" || return $?
+	fi
 	plot_prefix="${calc_prefix}_${pdos_zero_reference}"
-	plot_command="cd ${pdos_dir} && qe_builtin_plot_pdos --output-prefix ${plot_prefix} --zero-reference ${pdos_zero_reference} --fermi-from ${fermi_from_args}"
+	plot_command="cd ${pdos_dir} && qe_builtin_plot_pdos --output-prefix ${plot_prefix} --calc-prefix ${calc_prefix} --zero-reference ${pdos_zero_reference} --fermi-from ${fermi_from_args[*]}"
 
 	echo
 	echo " 绘制 PDOS 图：${plot_command}"
-	if ( cd "$pdos_dir" && qe_builtin_plot_pdos --output-prefix "$plot_prefix" --zero-reference "$pdos_zero_reference" --fermi-from $fermi_from_args ); then
+	if ( cd "$pdos_dir" && qe_builtin_plot_pdos --output-prefix "$plot_prefix" --calc-prefix "$calc_prefix" \
+		--zero-reference "$pdos_zero_reference" --fermi-from "${fermi_from_args[@]}" ); then
 		if qe_pdos_plot_success_in_dir "$pdos_dir" "$plot_prefix"; then
 			plot_status="success"
 		else

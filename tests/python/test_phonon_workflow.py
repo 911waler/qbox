@@ -1,5 +1,7 @@
 """The phonon execution workspace owns only its files and validates real products."""
 import base64
+import math
+from qe_fixture import silicon_force, silicon_save
 import json
 from pathlib import Path
 import tempfile
@@ -58,15 +60,12 @@ class PhononWorkflowTests(unittest.TestCase):
             ('convergence has been achieved in 8 iterations\n' if stage == 'scf' else '') + 'JOB DONE.\n')
         if stage == 'scf':
             saved = self.directory / 'tmp' / 'silicon.save'
-            saved.mkdir(parents=True, exist_ok=True)
-            (saved / 'data-file-schema.xml').write_text('<espresso><output/></espresso>')
-            (saved / 'charge-density.dat').write_bytes(b'charge data')
-            (saved / 'wfc1.dat').write_bytes(b'wave function data')
+            silicon_save(saved, lsda="nspin=2" in self.source.read_text())
         elif stage == 'ph':
             (self.directory / 'silicon.dyn0').write_text('4 4 4\n1\n0 0 0\n')
             (self.directory / 'silicon.dyn1').write_text('Dynamical matrix file\nforce constants\n')
         elif stage == 'q2r':
-            (self.directory / 'silicon.fc').write_text('interatomic force constants\n')
+            (self.directory / 'silicon.fc').write_text(silicon_force())
         elif stage == 'matdyn':
             meta = json.loads((self.directory / 'silicon.path.json').read_text())
             rows = meta['qpoints_matdyn']
@@ -74,7 +73,10 @@ class PhononWorkflowTests(unittest.TestCase):
             for row in rows:
                 text += ' '.join(f'{v:.8f}' for v in row) + '\n-1 0 1 2 3 4\n'
             (self.directory / 'silicon.freq').write_text(text)
-            (self.directory / 'silicon.freq.gp').write_text(''.join(f'{i} -1 0 1 2 3 4\n' for i in range(len(rows))))
+            distances = [0.]
+            for a, b in zip(rows, rows[1:]):
+                distances.append(distances[-1] + math.dist(a, b))
+            (self.directory / 'silicon.freq.gp').write_text(''.join(f'{d:.8f} -1 0 1 2 3 4\n' for d in distances))
         elif stage == 'plot':
             (self.directory / 'silicon_phonon.png').write_bytes(PNG)
             (self.directory / 'silicon_phonon.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
@@ -209,10 +211,12 @@ class PhononWorkflowTests(unittest.TestCase):
         workflow.begin(self.directory, 'scf')
         self.products('scf')
         saved = self.directory / 'tmp' / 'silicon.save'
-        (saved / 'wfc1.dat').rename(saved / 'wfcup1.dat')
+        down = saved / 'wfcdw1.dat'
+        wave = down.read_bytes()
+        down.unlink()
         with self.assertRaises(ValueError):
             workflow.finish(self.directory, 'scf')
-        (saved / 'wfcdw1.dat').write_bytes(b'down spin wavefunction')
+        down.write_bytes(wave)
         workflow.finish(self.directory, 'scf')
         self.assertTrue(workflow.check(self.directory, 'scf'))
 

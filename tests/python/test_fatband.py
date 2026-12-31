@@ -1,5 +1,6 @@
 """QE 7 projection, path, PDOS and workflow contracts, without running QE."""
 import csv
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -16,7 +18,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from qbox.io.fatband import complete_nbnd, mesh_size, path_vertices, prepare
 from qbox.io.wannier_inputs import parse_namelists
 from qbox.postprocess.fatband import (
-    RY_TO_EV, band_edges, mesh_dos, orbital_groups, path_axis, read_projections, render_pair,
+    RY_TO_EV, band_edges, mesh_dos, orbital_groups, path_axis, read_projections, render_pair, load_run,
 )
 from qbox.postprocess.fatband_plot import averaged_weights
 
@@ -50,7 +52,7 @@ def projections(spins=1):
     blocks = []
     for spin in range(1, spins + 1):
         for k in range(3):
-            blocks.append(f"""<K-POINT Weight="0.333333333">{k * .5} 0 0</K-POINT>
+            blocks.append(f"""<K-POINT Weight="0.333333333">{-k * .5} 0 0</K-POINT>
                 <E>{-.10 + .01 * k} {spin * .1 + .02 * k}</E>
                 <PROJS>
                 <ATOMIC_WFC index="1" spin="{spin}">.3 -.4  0 -.6</ATOMIC_WFC>
@@ -59,11 +61,26 @@ def projections(spins=1):
     return header + "".join(blocks) + "</EIGENSTATES></PROJECTIONS>"
 
 
+def mesh_projections(xml):
+    # FCC reciprocal vector b1=(-1,-1,1) in 2pi/alat units.
+    points = iter(("0 0 0", "-0.333333333 -0.333333333 0.333333333",
+                   "0.333333333 0.333333333 -0.333333333"))
+    return re.sub(r'(?<=>)[^<>]+(?=</K-POINT>)', lambda _: next(points), xml)
+
+
 class FatbandTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        self.library = self.root / "tables" / "current"
+        env = patch.dict(os.environ, QBOX_PSEUDO_ROOT=str(self.library), QBOX_SOC_PSEUDO_DIR="")
+        env.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.root)
+        Path("pp").mkdir()
+        Path("pp/Si.UPF").write_text('<PP_HEADER element="Si" z_valence="4" has_so="F"/>')
         self.source = self.root / "si.scf.in"
         self.source.write_text(SCF)
         self.template = self.root / "path.in"
@@ -110,7 +127,7 @@ class FatbandTests(unittest.TestCase):
         self.assertEqual(parse_namelists((other / "mesh.in").read_text())["system"]["nbnd"], 21)
 
     def test_break_is_not_integrated_or_connected(self):
-        path = BANDS.replace("\n2\n", "\n4\n").replace("1 ! X", "1 ! X\n0 0 .5 2 ! L\n0 0 0 1 ! GAMMA")
+        path = BANDS.replace("\n2\n", "\n4\n").replace("1 ! X", "0 ! X\n0 0 .5 2 ! L\n0 0 0 1 ! GAMMA")
         vertices, breaks = path_vertices(path)
         x, ticks, names, segments = path_axis(np.array([[i, 0, 0] for i in range(6)]), vertices, breaks)
         np.testing.assert_allclose(x, [0, 1, 2, 2, 3, 4])
@@ -161,8 +178,119 @@ class FatbandTests(unittest.TestCase):
     def full_pseudos(self):
         pp = self.root / "full potentials"
         pp.mkdir()
-        (pp / "Si.rel.upf").write_text('<PP_HEADER element="Si " has_so="T" relativistic="full"/>')
+        (pp / "Si.rel.upf").write_text('<PP_HEADER element="Si " z_valence="4" has_so="T" relativistic="full"/>')
         return pp
+
+    def soc_library(self, shared=False):
+        pp = self.library.parent / "soc/current" if shared else self.library / "QE/SOC"
+        pp.mkdir(parents=True)
+        (pp / "FR-Si.upf").write_text(
+            '<PP_HEADER element="Si" z_valence="4" relativistic="full" functional="PBE" has_so="T"/>')
+        return pp
+
+    def test_auto_soc_pair_replaces_scalar_species_in_every_pw_input(self):
+        pp = self.soc_library(shared=True)
+        scalar = self.root / "scalar"
+        scalar.mkdir()
+        (scalar / "Si.UPF").write_text('<PP_HEADER element="Si" has_so="F"/>')
+        original = SCF.replace("./pp", str(scalar)).replace("Si 28.085 Si.UPF", "Si1 28.085 Si.UPF ! keep")
+        original = original.replace("\nSi 0", "\nSi1 0")
+        self.source.write_text(original)
+        with patch("qbox.io.fatband.read_text", side_effect=AssertionError("unexpected prompt")):
+            prepare(self.run, self.source, self.template, mode="both", interactive=True)
+        for variant in ("noSOC", "SOC"):
+            for stage in ("scf", "mesh", "bands"):
+                text = (self.run / variant / f"{stage}.in").read_text()
+                self.assertIn("Si1 28.085 FR-Si.upf ! keep", text)
+                self.assertEqual(parse_namelists(text)["control"]["pseudo_dir"], str(pp))
+        self.assertEqual(self.source.read_text(), original)
+
+    def test_auto_soc_on_and_input_soc_use_portable_table_but_off_never_switches(self):
+        pp = self.soc_library()
+        for mode in ("on", "input", "off"):
+            target = self.run / mode
+            target.mkdir()
+            self.source.write_text(SCF.replace("nat=2", "nat=2, noncolin=.true., lspinorb=.true.")
+                                   if mode == "input" else SCF)
+            prepare(target, self.source, self.template, mode=mode)
+            text = (target / "scf.in").read_text()
+            self.assertEqual(parse_namelists(text)["control"]["pseudo_dir"],
+                             "./pp" if mode == "off" else str(pp))
+            self.assertIn("Si.UPF" if mode == "off" else "FR-Si.upf", text)
+
+    def test_named_full_and_explicit_override_take_precedence_over_default(self):
+        self.soc_library()
+        named = self.full_pseudos()
+        self.source.write_text(SCF.replace("./pp", str(named)).replace("Si.UPF", "Si.rel.upf"))
+        prepare(self.run, self.source, self.template, mode="on")
+        self.assertIn("Si.rel.upf", (self.run / "scf.in").read_text())
+        override = self.root / "explicit"
+        override.mkdir()
+        (override / "other.UPF").write_bytes((named / "Si.rel.upf").read_bytes())
+        prepare(override, self.source, self.template, mode="on", pseudo_dir=override)
+        self.assertIn("other.UPF", (override / "scf.in").read_text())
+        with self.assertRaisesRegex(ValueError, "目录不存在"):
+            prepare(self.run, self.source, self.template, mode="both", pseudo_dir=self.root / "typo")
+
+    def test_auto_soc_rejects_incomplete_or_ambiguous_table_before_launch(self):
+        pp = self.soc_library()
+        (pp / "also.UPF").write_bytes((pp / "FR-Si.upf").read_bytes())
+        with self.assertRaisesRegex(ValueError, "唯一"):
+            prepare(self.run, self.source, self.template, mode="on")
+        self.source.write_text(SCF.replace("ntyp=1", "ntyp=2").replace(
+            "Si 28.085 Si.UPF", "Si 28.085 Si.UPF\nO 16 O.upf"))
+        (pp / "also.UPF").write_text('<PP_HEADER element="O" relativistic="scalar" has_so="T"/>')
+        with self.assertRaisesRegex(ValueError, "O .*全相对论"):
+            prepare(self.run, self.source, self.template, mode="both")
+        self.assertFalse((self.run / "noSOC").exists())
+
+    def test_cif_soc_only_table_resolves_relative_override_and_cutoffs_before_pw(self):
+        pp = self.soc_library()
+        self.assertFalse((self.library / "QE/SSSP").exists())
+        (pp / "oxygen.UPF").write_text('<PP_HEADER element="O" has_so="T"/>')
+        (pp / "library.json").write_text("{}")
+        hints = {element: dict(sha256=hashlib.sha256((pp / filename).read_bytes()).hexdigest(),
+                               ecutwfc_ry=cutoff)
+                 for element, filename, cutoff in (("Si", "FR-Si.upf", 36), ("O", "oxygen.UPF", 84))}
+        (pp / "cutoffs.json").write_text(json.dumps(dict(elements=hints)))
+        script = r"""
+            QBOX_TEST_MODE=1 source "$1" || exit
+            PWIN_SOC_PROJECT="$PWD"
+            PWIN_SOC_INTERACTIVE=0
+            cd run || exit
+            ntyp=2; atmtype=([1]=Si [2]=O)
+            declare -A pwin_soc_files
+            qe_load_soc_pseudos || exit
+            pseudolib=SOC
+            pseudo_dir_by_lib SOC
+            pseudo_file_by_lib SOC 14
+            pseudo_file_by_lib SOC 8
+            default_cutoffs_from_pseudos 35 400
+        """
+        env = dict(os.environ, QBOX_PYTHON=sys.executable, QBOX_SOC_PSEUDO_DIR=str(pp.relative_to(self.root)),
+                   QBOX_PSEUDO_ROOT="")
+        result = subprocess.run(["bash", "-c", script, "test-soc", str(ROOT / "qbox")], env=env,
+                                cwd=self.root, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [str(pp), "FR-Si.upf", "oxygen.UPF", "84 336"])
+        (pp / "FR-Si.upf").write_text('<PP_HEADER element="Si" has_so="T"/>')
+        with self.assertRaisesRegex(ValueError, "校验失败"):
+            prepare(self.run, self.source, self.template, mode="on")
+
+    def test_auto_soc_does_not_silently_substitute_a_different_functional(self):
+        self.soc_library()
+        self.source.write_text(SCF.replace("nat=2", "nat=2, input_dft='PBEsol'"))
+        with self.assertRaisesRegex(ValueError, "泛函不同"):
+            prepare(self.run, self.source, self.template, mode="on")
+
+    def test_missing_element_allows_interactive_replacement_once(self):
+        auto = self.soc_library()
+        (auto / "FR-Si.upf").unlink()
+        pp = self.full_pseudos()
+        with patch("qbox.io.fatband.read_text", return_value=str(pp)) as prompt:
+            prepare(self.run, self.source, self.template, mode="on", interactive=True)
+        prompt.assert_called_once()
+        self.assertIn("Si.rel.upf", (self.run / "scf.in").read_text())
 
     def test_both_reuses_input_path_and_grid_and_scales_empty_bands(self):
         before = self.source.read_bytes()
@@ -230,7 +358,62 @@ class FatbandTests(unittest.TestCase):
             saved = root / "tmp/silicon.save"
             saved.mkdir()
             (saved / "atomic_proj.xml").write_text(xml)
-            (root / "mesh.xml").write_text(xml)
+            (root / "mesh.xml").write_text(mesh_projections(xml))
+
+    def test_redraw_checks_each_branch_before_comparison(self):
+        self.mock_pair()
+        root = self.run / "noSOC"
+        load_run(root, "")
+        for file, old, new in (
+                ("bands.in", "0.5 0 0.5", "0.5 0 0.25"),
+                ("mesh.in", "3 1 1 0 0 0", "3 1 1 1 0 0"),
+                ("mesh.in", "Si 0.25", "Si 0.20"),
+                ("mesh.xml", "-0.333333333 -0.333333333 0.333333333", "0 0 0"),
+                ("projwfc.in", "silicon", "germanium"),
+                ("mesh_proj.in", "silicon", "germanium"),
+                ("bands.out", "JOB DONE.", "JOB DONE.\nProgram PWSCF v.7.5\n"),
+                ("scf.out", "JOB DONE.", "JOB DONE.\nError in routine electrons\n"),
+                ("mesh.out", "JOB DONE.", "number of electrons = 4.00\nJOB DONE."),
+                ("bands.out", "JOB DONE.", "number of Kohn-Sham states= 4\nJOB DONE."),
+                ("bands.in", "ecutwfc=20", "ecutwfc=30")):
+            with self.subTest(file=file, change=new):
+                path = root / file
+                original = path.read_text()
+                self.assertIn(old, original)
+                path.write_text(original.replace(old, new))
+                try:
+                    with self.assertRaises(ValueError):
+                        load_run(root, "")
+                finally:
+                    path.write_text(original)
+
+    def test_projectors_must_match_sites_even_when_groups_do_not_change(self):
+        self.mock_pair()
+        root = self.run / "noSOC"
+        for file in ("projwfc.out", "mesh_proj.out"):
+            (root / file).write_text(LOG.replace('atom   1 (Si', 'atom   1 (Ge'))
+        with self.assertRaisesRegex(ValueError, "物种"):
+            load_run(root, "")
+
+    def test_projection_log_must_correspond_to_xml(self):
+        self.mock_pair()
+        root = self.run / "noSOC"
+        lines = [LOG.split("JOB DONE.")[0]]
+        for k in range(3):
+            lines.append(f"k = {-k*.5} 0 0")
+            for i, e in enumerate((-.10 + .01*k, .10 + .02*k), 1):
+                lines.append(f"==== e({i:4}) = {e*RY_TO_EV:.5f} eV ====")
+        lines.append("JOB DONE.")
+        log = root / "projwfc.out"
+        log.write_text("\n".join(lines))
+        load_run(root, "")
+        for old, new in (('-1.36057', '-1.30057'), ('-0.5 0 0', '-0.25 0 0'),
+                         ('e(   2)', 'e(   1)')):
+            with self.subTest(change=new):
+                self.assertIn(old, "\n".join(lines))
+                log.write_text("\n".join(lines).replace(old, new, 1))
+                with self.assertRaises(ValueError):
+                    load_run(root, "")
 
     def test_comparison_regroups_and_preserves_old_figure(self):
         self.mock_pair()
@@ -256,7 +439,7 @@ class FatbandTests(unittest.TestCase):
         self.mock_pair()
         on = self.run / "SOC"
         for filename, original, replacement in (
-                ("mesh.xml", "0.5 0 0</K-POINT>", "0.6 0 0</K-POINT>"),
+                ("mesh.xml", "0 0 0</K-POINT>", "0.6 0 0</K-POINT>"),
                 ("bands.in", "! X", "! L"),
                 ("scf.in", "ecutwfc=20", "ecutwfc=30"),
                 ("mesh_proj.out", "JOB DONE.", "convergence NOT achieved")):
@@ -275,6 +458,11 @@ class FatbandTests(unittest.TestCase):
         script = r"""
             QBOX_TEST_MODE=1 source "$1" || exit
             qe_ensure_runtime_for() { return 0; }
+            # These tests isolate interactive dispatch and stop-on-error.
+            # PW binary checkpoint verification has separate fixture coverage.
+            qe_run_pw_stage() {
+                qe_run_stage "$1" "$2" "$3" qe_output_success "$3" -- mpirun -np "$4" pw.x -in "$5"
+            }
             qe_report_compute_resources() { :; }
             mpirun() {
                 echo "$5" >> stages
@@ -311,6 +499,11 @@ class FatbandTests(unittest.TestCase):
         script = r"""
             QBOX_TEST_MODE=1 source "$1" || exit
             qe_ensure_runtime_for() { return 0; }
+            # These tests isolate interactive dispatch and stop-on-error.
+            # PW binary checkpoint verification has separate fixture coverage.
+            qe_run_pw_stage() {
+                qe_run_stage "$1" "$2" "$3" qe_output_success "$3" -- mpirun -np "$4" pw.x -in "$5"
+            }
             mpirun() {
                 echo "$5" >> stages
                 case "$5" in
@@ -337,7 +530,7 @@ class FatbandTests(unittest.TestCase):
         saved = self.run / "tmp/silicon.save"
         saved.mkdir()
         (saved / "atomic_proj.xml").write_text(projections())
-        (self.run / "mesh.xml").write_text(projections())
+        (self.run / "mesh.xml").write_text(mesh_projections(projections()))
         result = subprocess.run([str(ROOT / "qbox"), "--task", "fatband", "--plot-only", str(self.run)],
                                 env=dict(os.environ, QBOX_PYTHON=sys.executable), capture_output=True,
                                 text=True, timeout=60)

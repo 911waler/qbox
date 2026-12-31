@@ -62,8 +62,8 @@ def _occupation_reference(config, record):
 def _spectrum(config, record):
     """Return per-channel rows only when the current NSCF has the full mesh."""
     from .wannier_inputs import parse_qe
-    from .wannier_outputs import (_band_blocks, _kind, _klist,
-                                  _nscf_input_matches_output, _points_match)
+    from .wannier_mesh import _klist, _matches_bands, _nscf_input_matches_output, _same_kpoint_order
+    from .wannier_outputs import _band_blocks, _job, _kind
     stage = (config.get('qe_progress') or {}).get('nscf') or {}
     if (record.get('kind') != 'nscf' or not stage.get('completed')
             or not stage.get('reusable') or not stage.get('input')
@@ -74,37 +74,41 @@ def _spectrum(config, record):
         payload = Path(record['path']).read_bytes()
         if hashlib.sha256(payload).hexdigest() != record.get('sha256'):
             return None
-        text = payload.decode('utf-8')
+        text = _job(payload.decode('utf-8'))
         source_bytes = Path(stage['input']).read_bytes()
         if hashlib.sha256(source_bytes).hexdigest() != stage.get('sha256'):
             return None
         qe = parse_qe(source_bytes.decode('utf-8'))
         if not _nscf_input_matches_output(text, qe):
             return None
-        kind, final = _kind(text, qe)
+        kind, final = _kind(text, qe, bounded=True)
         if kind != 'nscf':
             return None
-        blocks = _band_blocks(final, config['nbnd'])
         count = math.prod(stage['grid'])
-        channels = ('up', 'down') if qe.spin_mode == 'collinear' else (None,)
-        if len(blocks) != count * len(channels):
-            return None
-        # A full printed k list alone is not proof that every final energy
-        # block is present. Match their actual Cartesian coordinates as well.
-        marker = re.search(r'number of k points\s*=\s*\d+', text, re.I)
-        points = _klist(text[marker.end():], r'cart\. coord\. in units 2\s*pi/alat', len(blocks))
-        if points is None or any(point is None for point, _ in blocks):
-            return None
-        for index in range(len(channels)):
-            start, stop = index * count, (index + 1) * count
-            if not _points_match([point for point, _ in blocks[start:stop]], points[start:stop], .0002):
+        sectors = [(None, final)]
+        if qe.spin_mode == 'collinear':
+            # summary.f90 prints one grid, print_ks_only emits two labelled
+            # spectra. Keep the labels so exclusions apply to the right spin.
+            parts = re.split(r'-+\s*SPIN (UP|DOWN)\s*-+', final, flags=re.I)
+            if len(parts) != 5 or [label.upper() for label in parts[1::2]] != ['UP', 'DOWN']:
                 return None
-        rows = [values for _, values in blocks]
-        if any(any(not math.isfinite(x) for x in row)
-               or any(a > b for a, b in zip(row, row[1:])) for row in rows):
+            sectors = [('up', parts[2]), ('down', parts[4])]
+        marker = re.search(r'number of k points\s*=\s*(\d+)', text, re.I)
+        points = _klist(text[marker.end():], r'cart\. coord\. in units 2\s*pi/alat', int(marker[1]))
+        if points is None:
             return None
-        return [(channel, rows[index * count:(index + 1) * count])
-                for index, channel in enumerate(channels)]
+        if len(points) != count and not _same_kpoint_order(points[:count], points[count:], periodic=False):
+            return None
+        spectrum = []
+        for channel, section in sectors:
+            blocks = _band_blocks(section, config['nbnd'])
+            if not _matches_bands(blocks, points[:count]):
+                return None
+            rows = [values for _, values in blocks]
+            if any(any(a > b for a, b in zip(row, row[1:])) for row in rows):
+                return None
+            spectrum.append((channel, rows))
+        return spectrum
     except (OSError, UnicodeError, ValueError, TypeError, KeyError, AttributeError):
         return None
 

@@ -5,6 +5,7 @@ source_qbox
 test_pwin_supported_choice_sets() {
     local PWIN_LOCK_BANDS_KPATH
     PWIN_LOCK_BANDS_KPATH=0
+    local pwin_show_exx=0
 
     rtask='energy'
     qe_pwin_set_choices
@@ -45,6 +46,9 @@ test_pwin_supported_choice_sets() {
     qe_pwin_set_choices
     assert_eq '0 1 3 8 10 11 12 14' "${pwin_choice[*]}" '2D vc-relax choices changed' || return 1
 
+    pwin_show_exx=1 rtask=energy
+    qe_pwin_set_choices
+    assert_eq '0 1 3 4 8 10 11 12 14' "${pwin_choice[*]}" 'hybrid EXX grid choice missing' || return 1
     unset PWIN_LOCK_BANDS_KPATH
 }
 
@@ -63,7 +67,7 @@ test_pwin_case_loop_has_no_unreachable_labels() {
                 if (case_depth == 0) exit
                 next
             }
-            if (case_depth == 1 && $0 ~ /^[[:space:]]*"?[24567]"?[[:space:]]*\)[[:space:]]*$/) print
+            if (case_depth == 1 && $0 ~ /^[[:space:]]*"?[2567]"?[[:space:]]*\)[[:space:]]*$/) print
         }
         END {if (!found_case) exit 2}
     ' < <(declare -f pwin))"

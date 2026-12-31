@@ -52,6 +52,12 @@ def _source(config):
     return nscf.get('input') if nscf.get('reusable') else config.get('source')
 
 
+def _source_root(config):
+    nscf = (config.get('qe_progress') or {}).get('nscf') or {}
+    root = nscf.get('run_root') if config.get('mode') != 'existing' and nscf.get('reusable') else None
+    return Path(root or config.get('run_root') or Path.cwd()).expanduser().resolve()
+
+
 def _validate_reference(config):
     if config.get('mode') != 'existing':
         return
@@ -77,7 +83,7 @@ def candidates(config):
     except (OSError, ValueError, KeyError):
         return []
     from .wannier_outputs import discover_outputs
-    run_root = Path(config.get('run_root') or Path.cwd()).expanduser().resolve()
+    run_root = _source_root(config)
     return discover_outputs(source, [Path.cwd(), source.parent, run_root], run_root=run_root)
 
 
@@ -145,7 +151,7 @@ def ensure_output(config):
             raise ValueError('读取 QE 输出需要原 SCF 输入；已有模型请指定 reference_source。')
         _validate_reference(config)
         from .wannier_outputs import read_output
-        record = read_output(path, source, run_root=config.get('run_root') or Path.cwd())
+        record = read_output(path, source, run_root=_source_root(config))
         apply_output(config, record, mode=config.get('source_output_mode', 'manual'))
     else:
         records = preferred_records(config, candidates(config))

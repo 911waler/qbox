@@ -1,10 +1,43 @@
 #!/usr/bin/env bash
 # Internal compatibility module; source via legacy/load.sh.
 
+# Resolve relative overrides from the project, before the CIF workflow changed directories.
+function qe_load_soc_pseudos (){
+    local result row symbol name
+    local -a rows
+    result="$(cd "${PWIN_SOC_PROJECT:-$PWD}" && qbox_python -m qbox.io.fatband cif-pseudos \
+        "${QBOX_SOC_PSEUDO_DIR:-}" "${PWIN_SOC_INTERACTIVE:-1}" "${atmtype[@]:1:ntyp}")" || return 1
+    mapfile -t rows <<< "$result"
+    [ "${#rows[@]}" -eq "$((ntyp + 2))" ] || return 1
+    pwin_soc_dir="${rows[0]}"
+    pwin_soc_cutoff="${rows[1]}"
+    for row in "${rows[@]:2}"; do
+        read -r symbol name <<< "$row"
+        pwin_soc_files[$symbol]="$name"
+    done
+}
+
+# PW and MD share these stable numeric choices. The UPF choice alone never enables lspinorb.
+function qe_select_pseudolib (){
+    local selected
+    qe_select_label selected '选择赝势库' '' SSSP PD04 SG15 'SOC（全相对论 UPF）' || return $?
+    case "$selected" in
+        SOC*)
+            qe_load_soc_pseudos || return 1
+            pseudolib=SOC
+            echo ' 已选择全相对论赝势。仅更换赝势不会开启自旋轨道耦合。'
+            ;;
+        SSSP|PD04|SG15) pseudolib="$selected" ;;
+        *) return 1 ;;
+    esac
+}
+
 function pseudo_dir_by_lib (){
 	local lib="$1"
 	if [ "$lib" == "SSSP" ]; then
 		echo "$sssppath"
+	elif [ "$lib" == "SOC" ]; then
+		echo "$pwin_soc_dir"
 	elif [ "$lib" == "PD04" ]; then
 		echo "$PD04PBEpath"
 	elif [ "$lib" == "SG15" ]; then
@@ -17,6 +50,8 @@ function pseudo_file_by_lib (){
 	local idx="$2"
 	if [ "$lib" == "SSSP" ]; then
 		echo "${SSSPlib[$idx]-}"
+	elif [ "$lib" == "SOC" ]; then
+		echo "${pwin_soc_files[${atm[$idx]}]-}"
 	elif [ "$lib" == "PD04" ]; then
 		echo "${PD04lib[$idx]-}"
 	elif [ "$lib" == "SG15" ]; then
@@ -29,6 +64,8 @@ function pseudo_file_by_lib (){
 function qe_validate_selected_species (){
 	local library="$1" ppdir symbol element index ppfile i j
 	local -a indices=() masses=() pseudos=() validation_args=()
+	if [ "${2:-}" = --velocities ]; then validation_args+=(--velocities); fi
+	QE_VALIDATED_SPECIES_DIR=""
 	QE_VALIDATED_SPECIES_INDEX=()
 	QE_VALIDATED_SPECIES_MASS=()
 	QE_VALIDATED_SPECIES_PSEUDO=()
@@ -37,6 +74,8 @@ function qe_validate_selected_species (){
 		echo " 错误：invalid species count or pseudopotential library: $library" >&2
 		return 1
 	fi
+	# Resolve relative roots before PW/MD change to the staging directory.
+	[[ "$ppdir" == /* ]] || ppdir="$PWD/$ppdir"
 	for ((i=1; i<=ntyp; i++)); do
 		symbol="${atmtype[$i]-}"
 		index=''
@@ -61,7 +100,8 @@ function qe_validate_selected_species (){
 		pseudos[$i]="$ppfile"
 		validation_args+=("$symbol" "$element" "${masses[$i]}" "$ppdir/$ppfile")
 	done
-	qbox_python -m qbox.io.species_validation "${validation_args[@]}" || return 1
+	QE_VALIDATED_SPECIES_XC="$(qbox_python -m qbox.io.species_validation "${validation_args[@]}")" || return 1
+	QE_VALIDATED_SPECIES_DIR="$ppdir"
 	for ((i=1; i<=ntyp; i++)); do
 		QE_VALIDATED_SPECIES_INDEX[$i]="${indices[$i]}"
 		QE_VALIDATED_SPECIES_MASS[$i]="${masses[$i]}"
@@ -69,76 +109,55 @@ function qe_validate_selected_species (){
 	done
 }
 
+# Only an XC warning from the staged input may be confirmed. Hard failures,
+# including QE's unsupported hybrid/UPF combinations, always stop generation.
+function qe_check_generated_pw (){
+	local result answer status=0
+	result="$(qbox_python -m qbox.io.pw_compat "$1" --generated-xc "$2" "${@:3}")" || status=$?
+	case "$status" in
+		0) printf '%s\n' "$result" ;;
+		125)
+			if [ "${NONINTERACTIVE_PWIN:-}" = 1 ]; then
+				printf '%s\n' "$result" >&2
+				if [ "${PWIN_ALLOW_XC_OVERRIDE:-}" != 1 ]; then
+					echo ' 非交互模式已停止。请核对 PWIN_DEFAULT_FUNC 和赝势。确认有意覆盖时可设 PWIN_ALLOW_XC_OVERRIDE=1。' >&2
+					return 1
+				fi
+				echo ' 已按 PWIN_ALLOW_XC_OVERRIDE=1 确认覆盖赝势泛函。' >&2
+			else
+				qe_prompt_yes_no answer "$result" '返回修改设置' '确认使用所选泛函' || return $?
+				[ "$answer" = yes ] || return 125
+			fi
+			;;
+		*) return "$status" ;;
+	esac
+}
+
 function read_upf_cutoffs (){
-	local ppfile="$1"
-	awk '
-		{
-			line=tolower($0)
-			gsub(/[dD]/,"e",line)
-			if(line ~ /wfc_cutoff[[:space:]]*=/){
-				tmp=line
-				sub(/^.*wfc_cutoff[[:space:]]*=[[:space:]]*["'\'']?/,"",tmp)
-				sub(/["'\''][^0-9+\-.eE]*.*$/,"",tmp)
-				if(tmp+0>0) wfc=tmp+0
-			}
-			if(line ~ /rho_cutoff[[:space:]]*=/){
-				tmp=line
-				sub(/^.*rho_cutoff[[:space:]]*=[[:space:]]*["'\'']?/,"",tmp)
-				sub(/["'\''][^0-9+\-.eE]*.*$/,"",tmp)
-				if(tmp+0>0) rho=tmp+0
-			}
-			if(line ~ /cutoff/ && line ~ /wavefunctions/){
-				tmp=line
-				sub(/^.*wavefunctions[^0-9+\-.]*/,"",tmp)
-				sub(/[^0-9+\-.eE].*$/,"",tmp)
-				if(tmp+0>0) wfc=tmp+0
-			}
-			if(line ~ /cutoff/ && line ~ /charge density/){
-				tmp=line
-				sub(/^.*charge density[^0-9+\-.]*/,"",tmp)
-				sub(/[^0-9+\-.eE].*$/,"",tmp)
-				if(tmp+0>0) rho=tmp+0
-			}
-		}
-		END{
-			if(wfc+0>0) printf "%.6g", wfc
-			printf " "
-			if(rho+0>0) printf "%.6g", rho
-			printf "\n"
-		}
-	' "$ppfile"
+	qbox_python -m qbox.io.upf_valence cutoffs "$1"
 }
 
 function qe_read_upf_z_valence (){
-	local ppfile="$1"
-	[ -f "$ppfile" ] || return 1
-	qbox_python -m qbox.io.upf_valence "$ppfile"
+	qbox_python -m qbox.io.upf_valence "$1"
+}
+
+# Before publication the same selection is also used to preview menu defaults.
+# Keep one count per species label, even when two labels share a UPF.
+function qe_selected_upf_info (){
+	local i
+	local -a args=("$@")
+	if [ -z "${QE_VALIDATED_SPECIES_DIR:-}" ]; then
+		qe_validate_selected_species "$pseudolib" || return 1
+	fi
+	for ((i=1; i<=ntyp; i++)); do
+		if [ "$1" = electrons ]; then args+=("${Natmtype[$i]}"); fi
+		args+=("$QE_VALIDATED_SPECIES_DIR/${QE_VALIDATED_SPECIES_PSEUDO[$i]}")
+	done
+	qbox_python -m qbox.io.upf_valence "${args[@]}"
 }
 
 function qe_estimate_nelec_from_current_pwin_context (){
-	local ppdir ppfile atmindex zval total
-	ppdir=`pseudo_dir_by_lib "$pseudolib"`
-	total=0
-	for ((i=1;i<=$ntyp;i++))
-	do
-		atmindex=''
-		for ((j=1;j<=103;j++))
-		do
-			if [ "${atmtype[$i]}" == "${atm[$j]}" ]; then
-				atmindex=$j
-			fi
-		done
-		ppfile=`pseudo_file_by_lib "$pseudolib" "$atmindex"`
-		if [ -z "$ppdir" ] || [ -z "$ppfile" ] || [ ! -f "$ppdir/$ppfile" ]; then
-			return 1
-		fi
-		zval=`qe_read_upf_z_valence "$ppdir/$ppfile"`
-		if ! echo "$zval" | awk 'NF==1 && $1 ~ /^[-+]?[0-9]*\.?[0-9]+$/ && $1 > 0 {exit 0} {exit 1}'; then
-			return 1
-		fi
-		total=`awk -v t="$total" -v z="$zval" -v n="${Natmtype[$i]}" 'BEGIN{printf "%.10g", t+z*n}'`
-	done
-	echo "$total"
+	qe_selected_upf_info electrons
 }
 
 function qe_estimate_nelec_from_pwin_file (){
@@ -148,12 +167,7 @@ function qe_estimate_nelec_from_pwin_file (){
 }
 
 function qe_nelec_is_odd_integer (){
-	local nelec="$1"
-	awk -v nelec="$nelec" 'BEGIN{
-		nearest=int(nelec+0.5)
-		if(nelec<=0 || (nelec-nearest>1.0e-6) || (nearest-nelec>1.0e-6)) exit 1
-		exit !(nearest%2)
-	}'
+	[ -n "$1" ] && [ "$(qbox_python -m qbox.io.pw_spin filling "$1")" = odd ]
 }
 
 function qe_print_odd_electron_notice (){
@@ -163,205 +177,191 @@ function qe_print_odd_electron_notice (){
 	[ -n "$profile_label" ] && echo " 当前流程：${profile_label}。"
 }
 
-function qe_recommend_band_nbnd_from_nelec (){
-	local nelec="$1"
-	awk -v nelec="$nelec" 'BEGIN{
-		occ=int(nelec/2)
-		if(occ < nelec/2) occ++
-		nbnd=int(occ*1.5)
-		if(nbnd < occ*1.5) nbnd++
-		if(nbnd < occ+8) nbnd=occ+8
-		if(nbnd < occ+1) nbnd=occ+1
-		printf "%d", nbnd
-	}'
-}
-
-function qe_recommend_band_nbnd_from_nelec_with_min (){
-	local nelec="$1"
-	local min_nbnd="$2"
-	local recommended
-	recommended=`qe_recommend_band_nbnd_from_nelec "$nelec"`
-	awk -v r="$recommended" -v m="$min_nbnd" 'BEGIN{
-		if(m ~ /^[0-9]+$/ && r < m) r=m
-		printf "%d", r
-	}'
-}
-
-function qe_recommend_band_nbnd_from_nelec_with_factor (){
-	local nelec="$1"
-	local factor="$2"
-	awk -v nelec="$nelec" -v factor="$factor" 'BEGIN{
-		occ=int(nelec/2)
-		if(occ < nelec/2) occ++
-		nbnd=int(occ*factor)
-		if(nbnd < occ*factor) nbnd++
-		if(nbnd < occ+1) nbnd=occ+1
-		printf "%d", nbnd
-	}'
+function qe_pwin_recommended_bands (){
+	local factor="${PWIN_DEFAULT_BANDS_NBND_FACTOR:-}" minimum="${PWIN_DEFAULT_BANDS_NBND_MIN:-}"
+	[ -z "$factor" ] || minimum=""
+	qbox_python -m qbox.io.band_count "$1" "$minimum" "$factor" --total "${pwin_total-${PWIN_DEFAULT_TOT_MAGNETIZATION:-}}" "${magarr[@]}"
 }
 
 function pwin_nbnd_label (){
-	local pwin_nelec pwin_recommended_nbnd
+	local pwin_nelec="${1-}" pwin_recommended_nbnd
 	if [ "$nbnd" != "Default" ]; then
 		echo "$nbnd"
 		return 0
 	fi
-	pwin_nelec=`qe_estimate_nelec_from_current_pwin_context 2>/dev/null`
-	if echo "$pwin_nelec" | awk 'NF==1 && $1 ~ /^[-+]?[0-9]*\.?[0-9]+$/ && $1 > 0 {exit 0} {exit 1}'; then
-		if [ -n "$PWIN_DEFAULT_BANDS_NBND_FACTOR" ]; then
-			pwin_recommended_nbnd=`qe_recommend_band_nbnd_from_nelec_with_factor "$pwin_nelec" "$PWIN_DEFAULT_BANDS_NBND_FACTOR"`
-			echo "推荐 ${pwin_recommended_nbnd}（电子数 ${pwin_nelec}；占据带数×${PWIN_DEFAULT_BANDS_NBND_FACTOR}）"
-		elif [ -n "$PWIN_DEFAULT_BANDS_NBND_MIN" ]; then
-			pwin_recommended_nbnd=`qe_recommend_band_nbnd_from_nelec_with_min "$pwin_nelec" "$PWIN_DEFAULT_BANDS_NBND_MIN"`
-			echo "推荐 ${pwin_recommended_nbnd}（电子数 ${pwin_nelec}；至少 ${PWIN_DEFAULT_BANDS_NBND_MIN}）"
-		else
-			pwin_recommended_nbnd=`qe_recommend_band_nbnd_from_nelec "$pwin_nelec"`
-			echo "推荐 ${pwin_recommended_nbnd}（电子数 ${pwin_nelec}）"
-		fi
+	if [ -n "$pwin_nelec" ]; then
+		pwin_recommended_nbnd=$(qe_pwin_recommended_bands "$pwin_nelec") || { echo "自动（请检查带数设置）"; return; }
+		echo "推荐 ${pwin_recommended_nbnd}（电子数 ${pwin_nelec}）"
 	else
 		echo "自动（未能估算电子数）"
 	fi
 }
 
 function qe_render_pw_nbnd (){
-	local infile="$1"
-	local nbnd="$2"
-	awk -v nbnd="$nbnd" '
-	  BEGIN{in_system=0; nbnd_done=0}
-	  tolower($0) ~ /^[[:space:]]*&system/ {in_system=1; print; next}
-	  in_system && /^[[:space:]]*nbnd[[:space:]]*=/ {
-	    print "   nbnd            = " nbnd
-	    nbnd_done=1
-	    next
-	  }
-	  in_system && /^[[:space:]]*\// {
-	    if (nbnd_done==0) {
-	      print "   nbnd            = " nbnd
-	      nbnd_done=1
-	    }
-	    in_system=0
-	    print
-	    next
-	  }
-	  {print}
-	' "$infile"
+	qbox_python -m qbox.io.nscf nbnd "$1" "$2"
 }
 
+function qe_positive_nbnd (){
+	# Match the entire field before passing any part of it to arithmetic or PW.
+	if [[ "$1" =~ ^[+]?0*([1-9][0-9]{0,9})$ ]] && (( BASH_REMATCH[1] <= 2147483647 )); then
+		printf '%s\n' "${BASH_REMATCH[1]}"
+	else
+		echo ' nbnd 必须是一个正整数，且不超过 QE 默认整数范围。' >&2
+		return 1
+	fi
+}
 
 function qe_set_pw_nbnd_in_file (){
 	local infile="$1" nbnd_value="$2"
 	[ -f "$infile" ] || return 1
-	printf '%s\n' "$nbnd_value" | awk 'NF==1 && $1 ~ /^[0-9]+$/ && $1 > 0 {exit 0} {exit 1}' || return 1
+	nbnd_value="$(qe_positive_nbnd "$nbnd_value")" || return 1
 	qe_atomic_rewrite "$infile" qe_render_pw_nbnd "$nbnd_value"
 }
 
 function default_cutoffs_from_pseudos (){
-	local fallback_wfc="$1"
-	local fallback_rho="$2"
-	local ppdir ppfile cutoffs ewfc erho max_wfc max_rho atmindex
-	ppdir=`pseudo_dir_by_lib "$pseudolib"`
-	max_wfc=0
-	max_rho=0
-
-	for ((i=1;i<=$ntyp;i++))
-	do
-		atmindex=''
-		for ((j=1;j<=103;j++))
-		do
-			if [ "${atmtype[$i]}" == "${atm[$j]}" ]; then
-				atmindex=$j
-			fi
-		done
-		ppfile=`pseudo_file_by_lib "$pseudolib" "$atmindex"`
-		if [ -n "$ppdir" ] && [ -n "$ppfile" ] && [ -f "$ppdir/$ppfile" ]; then
-			cutoffs=`read_upf_cutoffs "$ppdir/$ppfile"`
-			ewfc=`echo "$cutoffs" | awk '{print $1}'`
-			erho=`echo "$cutoffs" | awk '{print $2}'`
-			if [ -n "$ewfc" ] && awk -v a="$ewfc" -v b="$max_wfc" 'BEGIN{exit !(a>b)}'; then
-				max_wfc="$ewfc"
-			fi
-			if [ -n "$erho" ] && awk -v a="$erho" -v b="$max_rho" 'BEGIN{exit !(a>b)}'; then
-				max_rho="$erho"
-			fi
-		fi
-	done
-
-	if ! awk -v v="$max_wfc" 'BEGIN{exit !(v>0)}'; then
-		max_wfc="$fallback_wfc"
-	fi
-	max_wfc=`awk -v w="$max_wfc" 'BEGIN{
-		i=int(w)
-		if(w>i) i++
-		r=i%10
-		if(r==0){
-			out=i
-		}else if(r<=5){
-			out=i-r+5
-		}else{
-			out=i-r+10
-		}
-		printf "%d", out
-	}'`
-	if ! awk -v v="$max_rho" 'BEGIN{exit !(v>0)}'; then
-		max_rho=`awk -v w="$max_wfc" -v fallback="$fallback_rho" 'BEGIN{
-			r=10*w
-			if(r<450) r=450
-			if(fallback>r) r=fallback
-			printf "%d", r
-		}'`
+	local soc=0 profile wfc rho level summary
+	if [ "$pseudolib" = SOC ]; then soc="${pwin_soc_cutoff:-0}"; fi
+	profile="$(qe_selected_upf_info profile "$1" "$2" "$soc" "${3:-}" "${4:-}")" || return 1
+	if [ "$#" -gt 2 ]; then
+		printf '%s\n' "$profile"
 	else
-		max_rho=`awk -v r="$max_rho" -v w="$max_wfc" 'BEGIN{
-			step=50
-			out=int((r+step-1.0e-12)/step)*step
-			if(out<r) out+=step
-			minrho=10*w
-			if(out<minrho) out=minrho
-			printf "%d", out
-		}'`
+		read -r wfc rho level summary <<< "$profile"
+		if [ "$level" != ok ]; then printf '%s\n' "$summary" >&2; fi
+		[ "$level" != error ] || return 1
+		printf '%s %s\n' "$wfc" "$rho"
 	fi
-	echo "$max_wfc $max_rho"
 }
- 
+
 #--------------------------------- pw.x module----------------------------------------
-function pwin_write_occupation_settings (){
-	local outfile="$1"
-	local pwin_nelec odd_smearing odd_degauss
-	pwin_nelec=`qe_estimate_nelec_from_current_pwin_context 2>/dev/null`
-	if qe_nelec_is_odd_integer "$pwin_nelec"; then
-		odd_smearing="${PWIN_DEFAULT_ODD_ELECTRON_SMEARING:-marzari-vanderbilt}"
-		odd_degauss="${PWIN_DEFAULT_ODD_ELECTRON_DEGAUSS:-0.01}"
-		echo "   occupations     = 'smearing'" >> "$outfile"
-		echo "   degauss         = ${odd_degauss}" >> "$outfile"
-		echo "   smearing        = '${odd_smearing}'" >> "$outfile"
-		qe_print_odd_electron_notice "$pwin_nelec" "已自动使用 occupations='smearing'、smearing='${odd_smearing}'、degauss=${odd_degauss} Ry"
-		return 0
+function qe_pwin_partial_override (){
+	[[ "${1-}" = odd || "${1-}" = fractional ]] &&
+		[[ -z "${2-}" && -z "${pwin_total-${PWIN_DEFAULT_TOT_MAGNETIZATION:-}}" &&
+		   "$systype" != Tetrahedra && "$systype" != Conductor && "$systype" != Doped-metallic ]]
+}
+
+function qe_pwin_occupation (){
+	if qe_pwin_partial_override "$@"; then
+		echo smearing
+		return
 	fi
-	if [ "$systype" == "Insulator" ] || [ "$systype" == "Semi-conductor" ] || [ "$systype" == "Doped-gapped" ]; then
-		echo "   occupations     = 'fixed'" >> "$outfile"
-	elif [ "$systype" == "Conductor" ] || [ "$systype" == "Doped-metallic" ]; then
-		echo "   occupations     = 'smearing'" >> "$outfile"
-		echo "   degauss         = 0.01" >> "$outfile"
-		echo "   smearing        = 'marzari-vanderbilt'" >> "$outfile"
-	elif [ "$systype" == "Molecule" ]; then
-		echo "   occupations     = 'fixed'" >> "$outfile"
-		echo "   assume_isolated = 'martyna-tuckerman'" >> "$outfile"
+	case "$systype" in
+		Conductor|Doped-metallic) echo smearing ;;
+		Tetrahedra) echo tetrahedra ;;
+		NSCF-auto)
+			if [ "$nscf_kpmesh" = gamma ]; then echo fixed; else echo tetrahedra; fi ;;
+		*) echo fixed ;;
+	esac
+}
+
+function qe_read_total_moment (){
+	local dest="$1" nelec="$2" raw normalized mode=broadened hint='可为小数'
+	if [ "$3" = fixed ]; then
+		mode=total
+		nelec="$(qbox_python -m qbox.io.pw_spin count "$nelec")" || return 125
+		hint='须为整数且与电子数同奇偶'
+	fi
+	while true; do
+		qe_read_field raw " 请输入总磁矩 N↑−N↓（$hint，绝对值不超过电子数 $nelec），或 q 返回。" || return $?
+		[ "$raw" = q ] && return 125
+		normalized="$(qbox_python -m qbox.io.pw_spin "$mode" "$raw" "$nelec")" || continue
+		printf -v "$dest" '%s' "$normalized"
+		return 0
+	done
+}
+
+function qe_pwin_initial_values (){
+	local i
+	local -a args=()
+	for ((i=1; i<=ntyp; i++)); do
+		args+=("${magarr[$i]-0}" "${QE_VALIDATED_SPECIES_DIR:-}/${QE_VALIDATED_SPECIES_PSEUDO[$i]-}")
+	done
+	qbox_python -m qbox.io.pw_spin initial "${pwin_mag_mode:-fraction}" "${args[@]}"
+}
+
+function pwin_write_occupation_settings (){
+	local outfile="$1" nelec="$2" occupation initial choice i filling moment_mode=broadened
+	local total="${pwin_total-${PWIN_DEFAULT_TOT_MAGNETIZATION:-}}" smearing=marzari-vanderbilt width=0.01
+	local -a values
+	filling="$(qbox_python -m qbox.io.pw_spin filling "$nelec")" || return 1
+	initial="$(qe_pwin_initial_values)" || return 1
+	occupation="$(qe_pwin_occupation "$filling" "$initial")"
+	if [ "$systype" = Molecule ]; then echo "   assume_isolated = 'martyna-tuckerman'" >> "$outfile"; fi
+	if [ "$occupation" = tetrahedra ] && [ "$nscf_kpmesh" = gamma ]; then
+		echo ' Gamma 单点无法采用四面体法，请选自动网格或其他占据方式。' >&2
+		return 125
+	fi
+	if [ "$filling" = odd ]; then
+		smearing="${PWIN_DEFAULT_ODD_ELECTRON_SMEARING:-marzari-vanderbilt}"
+		width="${PWIN_DEFAULT_ODD_ELECTRON_DEGAUSS:-0.01}"
+	fi
+	if [ -n "$total" ]; then
+		if [ "$occupation" = fixed ]; then moment_mode=total; fi
+		total="$(qbox_python -m qbox.io.pw_spin "$moment_mode" "$total" "$nelec")" || return 1
+		if [ -n "$initial" ]; then
+			echo ' 请只指定总磁矩或逐物种初始值，不能同时设置。' >&2
+			return 1
+		fi
+	elif [ -n "$initial" ] && [ "$occupation" = fixed ] &&
+		 [[ "$QE_TASK_CALCULATION" = scf || "$QE_TASK_CALCULATION" = relax || "$QE_TASK_CALCULATION" = vc-relax ]]; then
+		# PW/Doc/INPUT_PW.def NOTE 2: do not combine starting_magnetization
+		# with tot_magnetization. In particular M=0 is not an AFM seed.
+		if [ "${NONINTERACTIVE_PWIN:-}" = 1 ]; then
+			echo ' 固定占据的 LSDA 需要明确的总磁矩。请改用 PWIN_DEFAULT_TOT_MAGNETIZATION 替代逐类初始值，或选展宽占据。' >&2
+			return 1
+		fi
+		qe_numbered_menu choice '固定占据的 LSDA 需要总磁矩。总磁矩为零不能指定反铁磁初态。' ' 请输入有效编号。' \
+			'保留 fixed，输入整数总磁矩，不写逐类初始值' \
+			"保留逐类初始磁矩，改用展宽占据（$smearing，$width Ry）" \
+			'返回修改设置' || return $?
+		case "$choice" in
+			1) qe_read_total_moment total "$nelec" fixed || return $? ;;
+			2) occupation=smearing ;;
+			*) return 125 ;;
+		esac
+	fi
+
+	if qe_pwin_partial_override "$filling" "$initial"; then
+		if [ "$filling" = odd ]; then
+			qe_print_odd_electron_notice "$nelec" "采用 occupations='smearing'、smearing='${smearing}'、degauss=${width} Ry"
+		else
+			echo " 非整数电子数 $nelec 无法填满标量能带，使用展宽占据（$smearing，$width Ry）。" >&2
+		fi
+	fi
+	if [ "$QE_TASK_CALCULATION" = nscf ]; then
+		echo " NSCF 实际占据方式为 $occupation，k 网格为 $nscf_kpmesh。"
+	fi
+	echo "   occupations     = '$occupation'" >> "$outfile"
+	if [ "$occupation" = smearing ]; then
+		echo "   degauss         = $width" >> "$outfile"
+		echo "   smearing        = '$smearing'" >> "$outfile"
+	elif [ "$QE_TASK_CALCULATION" = bands ]; then
+		echo " 提示：当前体系使用 occupations='fixed'；bands/nscf 不设置 nbnd 时可能只包含价带。"
+	fi
+
+	if [ -n "$total" ] || [ -n "$initial" ]; then
+		echo "   nspin           = 2" >> "$outfile"
+		if [ -n "$total" ]; then
+			echo "   tot_magnetization = $total" >> "$outfile"
+		else
+			read -r -a values <<< "$initial"
+			for ((i=0; i<ntyp; i++)); do
+				printf '   starting_magnetization(%s) = %s\n' "$((i+1))" "${values[$i]}" >> "$outfile"
+			done
+		fi
 	fi
 }
 
 function pwin_write_symmetry_settings (){
 	local outfile="$1"
-	if [ "$pwin_nosym" == "Yes" ]; then
+	if [[ "$pwin_nosym" = Auto && "$QE_TASK_CALCULATION" = nscf && "$nscf_kpmesh" != gamma ]]; then
+		printf '   nosym           = .true.\n   noinv           = .true.\n' >> "$outfile"
+	elif [ "$pwin_nosym" = Yes ]; then
 		echo "   nosym           = .true." >> "$outfile"
 	fi
 }
 
 function pwin_double_kpmesh (){
-	local mesh="$1"
-	if [ "$mesh" == "gamma" ]; then
-		echo "gamma"
-	else
-		echo "$mesh" | awk -F '*' 'NF==3 {printf "%d*%d*%d\n", $1*2, $2*2, $3*2}'
-	fi
+	pwin_scale_kpmesh "$1" 2
 }
 
 function pwin_scale_kpmesh (){
@@ -410,28 +410,18 @@ function pwin_write_diagonalization_settings (){
 	fi
 }
 
+function qe_read_kpmesh (){
+	local dest="$1" raw normalized
+	while true; do
+		qe_read_field raw ' K 点网格（输入三个逗号分隔的正整数，例如 2,2,1，或 gamma）：' || return $?
+		normalized="$(qbox_python -m qbox.io.pw_edits --grid "$raw")" || continue
+		printf -v "$dest" '%s' "$normalized"
+		return 0
+	done
+}
+
 function qe_render_pwin_kpoints (){
-	local infile="$1"
-	local mesh="$2"
-	awk -v mesh="$mesh" '
-	  BEGIN{
-	    skip_next=0
-	    split(mesh, k, "*")
-	  }
-	  skip_next {skip_next=0; next}
-	  /^[[:space:]]*K_POINTS[[:space:]]+(automatic|gamma)/ {
-	    print ""
-	    if (mesh=="gamma") {
-	      print " K_POINTS gamma"
-	    } else {
-	      print " K_POINTS automatic"
-	      printf " %d %d %d 0 0 0\n", k[1], k[2], k[3]
-	      skip_next=1
-	    }
-	    next
-	  }
-	  {print}
-	' "$infile"
+	qbox_python -m qbox.io.pw_edits "$1" kpoints "$2"
 }
 
 function pwin_replace_kpoints_in_file (){
@@ -528,52 +518,5 @@ function pwin_remove_charge_mixing_settings_from_file (){
 }
 
 function qe_render_nscf_nbnd_update (){
-	local infile="$1"
-	awk '
-	  BEGIN{in_system=0; calc_done=0; verb_done=0; occ_done=0; nosym_done=0; noinv_done=0}
-	  /^[[:space:]]*&CONTROL/ {in_control=1; print; next}
-	  in_control && /^[[:space:]]*calculation[[:space:]]*=/ {
-	    print "   calculation     = '\''nscf'\''"
-	    calc_done=1
-	    next
-	  }
-	  in_control && /^[[:space:]]*verbosity[[:space:]]*=/ {
-	    print "   verbosity       = '\''high'\''"
-	    verb_done=1
-	    next
-	  }
-	  in_control && /^[[:space:]]*\// {
-	    if (calc_done==0) print "   calculation     = '\''nscf'\''"
-	    if (verb_done==0) print "   verbosity       = '\''high'\''"
-	    in_control=0
-	    print
-	    next
-	  }
-	  /^[[:space:]]*&SYSTEM/ {in_system=1; print; next}
-	  in_system && /^[[:space:]]*occupations[[:space:]]*=/ {
-	    print "   occupations     = '\''tetrahedra'\''"
-	    occ_done=1
-	    next
-	  }
-	  in_system && tolower($0) ~ /^[[:space:]]*nosym[[:space:]]*=/ {
-	    print "   nosym           = .true."
-	    nosym_done=1
-	    next
-	  }
-	  in_system && tolower($0) ~ /^[[:space:]]*noinv[[:space:]]*=/ {
-	    print "   noinv           = .true."
-	    noinv_done=1
-	    next
-	  }
-	  in_system && /^[[:space:]]*(degauss|smearing)[[:space:]]*=/ {next}
-	  in_system && /^[[:space:]]*\// {
-	    if (occ_done==0) print "   occupations     = '\''tetrahedra'\''"
-	    if (nosym_done==0) print "   nosym           = .true."
-	    if (noinv_done==0) print "   noinv           = .true."
-	    in_system=0
-	    print
-	    next
-	  }
-	  {print}
-	' "$infile"
+	qbox_python -m qbox.io.nscf generated "$1"
 }
