@@ -10,7 +10,9 @@ from typing import TYPE_CHECKING
 import xml.etree.ElementTree as ET
 
 from qbox.io.fatband import k_card, mesh_size, path_vertices, projection_file
+from qbox.io.kpath import load_qe_snapshot
 from qbox.io.wannier_inputs import parse_namelists
+from .fatband_checks import check_inputs, check_log
 
 
 if TYPE_CHECKING:
@@ -34,7 +36,7 @@ class ProjectionData:
     electrons: float
 
 
-def orbital_groups(log, selection):
+def orbital_groups(log, selection, labels=None):
     """Map each projector to zero or more requested sums, without renormalizing."""
     states = {}
     with log.open(errors="replace") as handle:
@@ -44,6 +46,8 @@ def orbital_groups(log, selection):
                 index, atom, species, angular = match.groups()
                 if int(index) in states or int(angular) >= len("spdfghi"):
                     raise ValueError(f"无效的投影态：{line.strip()}")
+                if labels is not None and (not 1 <= int(atom) <= len(labels) or labels[int(atom)-1] != species):
+                    raise ValueError(f"{log.name} 第 {atom} 个原子物种与 SCF 结构不符")
                 states[int(index)] = (species, "#" + atom, "spdfghi"[int(angular)])
             elif states and line.lstrip().startswith("k ="):
                 break
@@ -258,12 +262,13 @@ def mesh_dos(mesh, spinor):
     return grid, result
 
 
-def calculate_pdos(directory, selection, groups, data, spinor):
+def calculate_pdos(directory, selection, groups, data, spinor, labels):
     mesh_input = directory / "mesh.in"
     if not mesh_input.exists():
         return None, None
-    mesh_groups, membership = orbital_groups(directory / "mesh_proj.out", selection)
+    mesh_groups, membership = orbital_groups(directory / "mesh_proj.out", selection, labels)
     mesh = read_projections(directory / "mesh.xml", mesh_groups, membership, mesh_size(mesh_input.read_text()))
+    check_inputs(directory, "mesh", "mesh_proj", mesh)
     if (groups != mesh_groups or mesh.electrons != data.electrons
             or mesh.energies.shape[0] != data.energies.shape[0]
             or mesh.energies.shape[2] != data.energies.shape[2]):
@@ -303,37 +308,16 @@ class Run:
 
 
 def load_run(directory, selection):
-    functional = ""
-    stages = ["scf", "bands", "projwfc"]
-    if (directory / "mesh.in").exists():
-        stages.extend(["mesh", "mesh_proj"])
-    for stage in stages:
-        eigenvalue_warning = False
-        with (directory / f"{stage}.out").open(errors="replace") as handle:
-            for line in handle:
-                if stage == "scf" and "Exchange-correlation" in line:
-                    match = re.search(r"Exchange-correlation\s*=\s*(\S+)", line)
-                    if match:
-                        functional = match[1]
-                if "convergence NOT achieved" in line or "Error in routine" in line:
-                    raise ValueError(f"{stage}.out 包含未收敛的结果")
-                if stage == "scf" and re.search(r"iteration +#", line):
-                    eigenvalue_warning = False
-                if "eigenvalues not converged" in line:
-                    eigenvalue_warning = True
-                if "JOB DONE" in line:
-                    if eigenvalue_warning:
-                        raise ValueError(f"{stage}.out 包含未收敛的结果")
-                    break
-            else:
-                raise ValueError(f"{stage}.out 未正常结束")
     band_text = (directory / "bands.in").read_text()
     scf = (directory / "scf.in").read_text()
     settings = parse_namelists(scf)
     system = settings["system"]
     vertices, breaks = path_vertices(band_text)
-    groups, membership = orbital_groups(directory / "projwfc.out", selection)
+    labels = load_qe_snapshot(directory / "scf.in")[2]
+    groups, membership = orbital_groups(directory / "projwfc.out", selection, labels)
     data = read_projections(projection_file(directory), groups, membership, vertices[-1][0] + 1)
+    functional = check_log(directory / "scf.out", settings["control"]["prefix"], data)
+    check_inputs(directory, "bands", "projwfc", data)
     axis = path_axis(data.points, vertices, breaks)
     edges = band_edges(data, system)
     gap = None
@@ -342,7 +326,7 @@ def load_run(directory, selection):
         zero, label, gap = (val + cond) / 2, "mid", cond - val
     else:
         zero, label = energy_reference(directory / "scf.out")
-    dos, mesh_points = calculate_pdos(directory, selection, groups, data, system.get("noncolin", False))
+    dos, mesh_points = calculate_pdos(directory, selection, groups, data, system.get("noncolin", False), labels)
     report = dict(reference=label, zero_eV=zero, path_gap_eV=gap, groups=groups,
                   selection=selection, pdos=dos is not None, k_units="2pi/alat",
                   soc=system.get("lspinorb", False), path_points=len(data.points),

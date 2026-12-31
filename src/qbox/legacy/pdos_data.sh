@@ -56,98 +56,32 @@ function qe_builtin_clean_pdos (){
 
 # >>> BEGIN BUILTIN: sumdos.sh
 function qe_builtin_sumdos (){
-	local pdos_files tmpdir elements_file orbitals_file base count
-	local element orbital files outfile log
-
+	local tmpdir outfile file status=0
+	local files=()
 	qe_ensure_runtime_for sumpdos.x || return 1
-
-	shopt -s nullglob
-	pdos_files=( ./*.pdos_atm#* )
-	shopt -u nullglob
-
-	if [ "${#pdos_files[@]}" -eq 0 ]; then
-		echo "Error: no atomic PDOS files found in current directory." >&2
-		echo "Expected files matching: *.pdos_atm#*" >&2
-		return 1
-	fi
-
-	tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/.qbox-sumdos.XXXXXX")" || return 1
+	tmpdir="$(mktemp -d ./.qbox-sumdos.XXXXXXXX)" || return 1
 	qe_cleanup_register "$tmpdir" || { rm -rf -- "$tmpdir"; return 1; }
-	elements_file="$tmpdir/elements"
-	orbitals_file="$tmpdir/orbitals"
-	: > "$elements_file"
-	: > "$orbitals_file"
-
-	for f in "${pdos_files[@]}"; do
-		base="${f##*/}"
-		if [[ "$base" =~ pdos_atm#[0-9]+\(Thank_you_for_using_qbox\)_wfc#[0-9]+\(Thank_you_for_using_qbox\) ]]; then
-			continue
+	if qbox_python -m qbox.io.pdos_sums plan . > "$tmpdir/plan"; then
+		while IFS= read -r -d '' outfile; do
+			files=()
+			while IFS= read -r -d '' file && [ -n "$file" ]; do
+				files+=("$file")
+			done
+			if ! sumpdos.x "${files[@]}" > "$tmpdir/$outfile"; then
+				echo "sumpdos.x 汇总 $outfile 失败，保留原有结果。" >&2
+				status=1
+				break
+			fi
+		done < "$tmpdir/plan"
+		if [ "$status" -eq 0 ]; then
+			qbox_python -m qbox.io.pdos_sums publish . "$tmpdir" || status=1
 		fi
-		if [[ "$base" =~ pdos_atm#[0-9]+\(([A-Za-z][A-Za-z0-9_]*)\)_wfc#[0-9]+\(([spdfg])(_j[0-9]+[.][0-9]+)?\) ]]; then
-			printf '%s\n' "${BASH_REMATCH[1]}" >> "$elements_file"
-			printf '%s %s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" >> "$orbitals_file"
-		fi
-	done
-
-	sort -u "$elements_file" -o "$elements_file"
-	sort -u "$orbitals_file" -o "$orbitals_file"
-
-	if [ ! -s "$elements_file" ]; then
-		echo "Error: could not parse element/orbital names from PDOS filenames." >&2
-		rm -rf "$tmpdir"
-		qe_cleanup_unregister "$tmpdir"
-		return 1
+	else
+		status=1
 	fi
-
-	count=0
-	rm -f ./*_tot.dat ./*_s.dat ./*_p.dat ./*_d.dat ./*_f.dat ./*_g.dat
-
-	while IFS= read -r element; do
-		shopt -s nullglob
-		files=( ./*.pdos_atm#*"(${element})"* )
-		shopt -u nullglob
-		if [ "${#files[@]}" -gt 0 ]; then
-			outfile="${element}_tot.dat"
-			log="$tmpdir/sumpdos.log"
-			if ! sumpdos.x "${files[@]}" > "$outfile" 2> "$log"; then
-				echo "Error: sumpdos.x failed while writing '$outfile'." >&2
-				cat "$log" >&2
-				rm -f "$outfile"
-				rm -rf "$tmpdir"
-				qe_cleanup_unregister "$tmpdir"
-				return 1
-			fi
-			count=$((count + 1))
-			echo "Wrote ${element}_tot.dat from ${#files[@]} file(s)."
-		fi
-	done < "$elements_file"
-
-	while read -r element orbital; do
-		[ -n "${element:-}" ] || continue
-		[ -n "${orbital:-}" ] || continue
-		shopt -s nullglob
-		files=( ./*.pdos_atm#*"(${element})_wfc#"*"(${orbital})"
-		        ./*.pdos_atm#*"(${element})_wfc#"*"(${orbital}_j"*")" )
-		shopt -u nullglob
-		if [ "${#files[@]}" -gt 0 ]; then
-			outfile="${element}_${orbital}.dat"
-			log="$tmpdir/sumpdos.log"
-			if ! sumpdos.x "${files[@]}" > "$outfile" 2> "$log"; then
-				echo "Error: sumpdos.x failed while writing '$outfile'." >&2
-				cat "$log" >&2
-				rm -f "$outfile"
-				rm -rf "$tmpdir"
-				qe_cleanup_unregister "$tmpdir"
-				return 1
-			fi
-			count=$((count + 1))
-			echo "Wrote ${element}_${orbital}.dat from ${#files[@]} file(s)."
-		fi
-	done < "$orbitals_file"
-
-	rm -rf "$tmpdir"
+	rm -rf -- "$tmpdir"
 	qe_cleanup_unregister "$tmpdir"
-	echo "Generated $count summed PDOS file(s)."
+	return "$status"
 }
 # <<< END BUILTIN: sumdos.sh
 # ===================== End built-in external tools =====================

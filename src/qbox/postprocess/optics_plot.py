@@ -38,9 +38,10 @@ def sanitize_label(text):
 
 
 def compute_quantity(kind, energy_ev, eps1, eps2, thickness_nm):
-    modulus = np.sqrt(eps1 * eps1 + eps2 * eps2)
-    n = np.sqrt(np.maximum((modulus + eps1) / 2.0, 0.0))
-    kappa = np.sqrt(np.maximum((modulus - eps1) / 2.0, 0.0))
+    # Complex sqrt obtains the smaller component by division. Subtracting
+    # nearly equal real numbers would round weak absorption down to zero.
+    index = np.sqrt(eps1 + 1j * eps2)
+    n, kappa = index.real, np.abs(index.imag)
 
     if kind == "dielectric":
         return eps1, eps2, "epsilon", "Dielectric function"
@@ -48,15 +49,14 @@ def compute_quantity(kind, energy_ev, eps1, eps2, thickness_nm):
         return n, None, "n", "Refractive index"
     if kind == "kappa":
         return kappa, None, "kappa", "Extinction coefficient"
-    if kind == "alpha":
+    if kind in ("alpha", "absorptance"):
         # alpha = 2 omega kappa / c. For photon energy E in eV:
         # omega = E*e/hbar, alpha[cm^-1] = 2*E[eV]*e*kappa/(hbar*c*100).
         alpha_cm = 2.0 * energy_ev[:, None] * 1.602176634e-19 * kappa / (1.054571817e-34 * 299792458.0 * 100.0)
-        return alpha_cm, None, "alpha_cm-1", "Absorption coefficient (cm$^{-1}$)"
-    if kind == "absorptance":
-        alpha_cm = 2.0 * energy_ev[:, None] * 1.602176634e-19 * kappa / (1.054571817e-34 * 299792458.0 * 100.0)
+        if kind == "alpha":
+            return alpha_cm, None, "alpha_cm-1", "Absorption coefficient (cm$^{-1}$)"
         thickness_cm = thickness_nm * 1.0e-7
-        absorptance = 1.0 - np.exp(-alpha_cm * thickness_cm)
+        absorptance = -np.expm1(-alpha_cm * thickness_cm)
         return absorptance, None, f"absorptance_{thickness_nm:g}nm", "Absorptance"
     if kind == "reflectance":
         reflectance = ((n - 1.0) ** 2 + kappa ** 2) / ((n + 1.0) ** 2 + kappa ** 2)

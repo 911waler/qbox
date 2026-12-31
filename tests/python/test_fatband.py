@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from qbox.io.fatband import complete_nbnd, mesh_size, path_vertices, prepare
 from qbox.io.wannier_inputs import parse_namelists
 from qbox.postprocess.fatband import (
-    RY_TO_EV, band_edges, mesh_dos, orbital_groups, path_axis, read_projections, render_pair,
+    RY_TO_EV, band_edges, mesh_dos, orbital_groups, path_axis, read_projections, render_pair, load_run,
 )
 from qbox.postprocess.fatband_plot import averaged_weights
 
@@ -52,13 +52,20 @@ def projections(spins=1):
     blocks = []
     for spin in range(1, spins + 1):
         for k in range(3):
-            blocks.append(f"""<K-POINT Weight="0.333333333">{k * .5} 0 0</K-POINT>
+            blocks.append(f"""<K-POINT Weight="0.333333333">{-k * .5} 0 0</K-POINT>
                 <E>{-.10 + .01 * k} {spin * .1 + .02 * k}</E>
                 <PROJS>
                 <ATOMIC_WFC index="1" spin="{spin}">.3 -.4  0 -.6</ATOMIC_WFC>
                 <ATOMIC_WFC index="2" spin="{spin}">.5 0  .1 .2</ATOMIC_WFC>
                 </PROJS>""")
     return header + "".join(blocks) + "</EIGENSTATES></PROJECTIONS>"
+
+
+def mesh_projections(xml):
+    # FCC reciprocal vector b1=(-1,-1,1) in 2pi/alat units.
+    points = iter(("0 0 0", "-0.333333333 -0.333333333 0.333333333",
+                   "0.333333333 0.333333333 -0.333333333"))
+    return re.sub(r'(?<=>)[^<>]+(?=</K-POINT>)', lambda _: next(points), xml)
 
 
 class FatbandTests(unittest.TestCase):
@@ -346,7 +353,62 @@ class FatbandTests(unittest.TestCase):
             saved = root / "tmp/silicon.save"
             saved.mkdir()
             (saved / "atomic_proj.xml").write_text(xml)
-            (root / "mesh.xml").write_text(xml)
+            (root / "mesh.xml").write_text(mesh_projections(xml))
+
+    def test_redraw_checks_each_branch_before_comparison(self):
+        self.mock_pair()
+        root = self.run / "noSOC"
+        load_run(root, "")
+        for file, old, new in (
+                ("bands.in", "0.5 0 0.5", "0.5 0 0.25"),
+                ("mesh.in", "3 1 1 0 0 0", "3 1 1 1 0 0"),
+                ("mesh.in", "Si 0.25", "Si 0.20"),
+                ("mesh.xml", "-0.333333333 -0.333333333 0.333333333", "0 0 0"),
+                ("projwfc.in", "silicon", "germanium"),
+                ("mesh_proj.in", "silicon", "germanium"),
+                ("bands.out", "JOB DONE.", "JOB DONE.\nProgram PWSCF v.7.5\n"),
+                ("scf.out", "JOB DONE.", "JOB DONE.\nError in routine electrons\n"),
+                ("mesh.out", "JOB DONE.", "number of electrons = 4.00\nJOB DONE."),
+                ("bands.out", "JOB DONE.", "number of Kohn-Sham states= 4\nJOB DONE."),
+                ("bands.in", "ecutwfc=20", "ecutwfc=30")):
+            with self.subTest(file=file, change=new):
+                path = root / file
+                original = path.read_text()
+                self.assertIn(old, original)
+                path.write_text(original.replace(old, new))
+                try:
+                    with self.assertRaises(ValueError):
+                        load_run(root, "")
+                finally:
+                    path.write_text(original)
+
+    def test_projectors_must_match_sites_even_when_groups_do_not_change(self):
+        self.mock_pair()
+        root = self.run / "noSOC"
+        for file in ("projwfc.out", "mesh_proj.out"):
+            (root / file).write_text(LOG.replace('atom   1 (Si', 'atom   1 (Ge'))
+        with self.assertRaisesRegex(ValueError, "物种"):
+            load_run(root, "")
+
+    def test_projection_log_must_correspond_to_xml(self):
+        self.mock_pair()
+        root = self.run / "noSOC"
+        lines = [LOG.split("JOB DONE.")[0]]
+        for k in range(3):
+            lines.append(f"k = {-k*.5} 0 0")
+            for i, e in enumerate((-.10 + .01*k, .10 + .02*k), 1):
+                lines.append(f"==== e({i:4}) = {e*RY_TO_EV:.5f} eV ====")
+        lines.append("JOB DONE.")
+        log = root / "projwfc.out"
+        log.write_text("\n".join(lines))
+        load_run(root, "")
+        for old, new in (('-1.36057', '-1.30057'), ('-0.5 0 0', '-0.25 0 0'),
+                         ('e(   2)', 'e(   1)')):
+            with self.subTest(change=new):
+                self.assertIn(old, "\n".join(lines))
+                log.write_text("\n".join(lines).replace(old, new, 1))
+                with self.assertRaises(ValueError):
+                    load_run(root, "")
 
     def test_comparison_regroups_and_preserves_old_figure(self):
         self.mock_pair()
@@ -372,7 +434,7 @@ class FatbandTests(unittest.TestCase):
         self.mock_pair()
         on = self.run / "SOC"
         for filename, original, replacement in (
-                ("mesh.xml", "0.5 0 0</K-POINT>", "0.6 0 0</K-POINT>"),
+                ("mesh.xml", "0 0 0</K-POINT>", "0.6 0 0</K-POINT>"),
                 ("bands.in", "! X", "! L"),
                 ("scf.in", "ecutwfc=20", "ecutwfc=30"),
                 ("mesh_proj.out", "JOB DONE.", "convergence NOT achieved")):
@@ -453,7 +515,7 @@ class FatbandTests(unittest.TestCase):
         saved = self.run / "tmp/silicon.save"
         saved.mkdir()
         (saved / "atomic_proj.xml").write_text(projections())
-        (self.run / "mesh.xml").write_text(projections())
+        (self.run / "mesh.xml").write_text(mesh_projections(projections()))
         result = subprocess.run([str(ROOT / "qbox"), "--task", "fatband", "--plot-only", str(self.run)],
                                 env=dict(os.environ, QBOX_PYTHON=sys.executable), capture_output=True,
                                 text=True, timeout=60)

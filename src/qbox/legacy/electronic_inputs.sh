@@ -293,12 +293,21 @@ function qe_ensure_band_inputs (){
 
 function qe_output_success (){
 	local outfile="$1"
-	[ -s "$outfile" ] && grep -q "JOB DONE" "$outfile" || return 1
-	! grep -Eqi 'Error in routine|convergence NOT achieved' "$outfile" || return 1
-	if grep -qi 'eigenvalues not converged' "$outfile"; then
-		# c_bands warnings during early SCF iterations can be transient.
-		awk '/iteration +#/ {bad=0} /eigenvalues not converged/ {bad=1} END {exit bad}' "$outfile"
-	fi
+	[ -s "$outfile" ] || return 1
+	# An earlier job can have finished successfully before a new job was
+	# appended to the same log. Only the last job can supply current data.
+	awk '
+		/^[[:space:]]*Program[[:space:]]+[[:alnum:]_.-]+[[:space:]]+v[.0-9]/ ||
+		/^[[:space:]]*Program[[:space:]]+(PWSCF|PROJWFC|BANDS|EPSILON)([[:space:]]|$)/ {
+			done=0; bad=0; failed=0
+		}
+		/iteration +#/ {bad=0}
+		{line=tolower($0)}
+		line ~ /eigenvalues not converged/ {bad=1}
+		line ~ /error in routine|convergence not achieved/ {failed=1}
+		/JOB DONE/ {done=1}
+		END {exit !(done && !failed && !bad)}
+	' "$outfile"
 }
 
 function qe_output_success_for_prefix (){
@@ -341,15 +350,21 @@ function qe_pdos_output_success (){
 	if [ -n "$calc_prefix" ] && [ -f PDOS/pdos.in ]; then
 		qe_pdos_input_matches_prefix PDOS/pdos.in "$calc_prefix" || return 1
 	fi
-	{ compgen -G "PDOS/*.pdos_*" >/dev/null || compgen -G "PDOS/ATOM_PDOS/*.pdos_*" >/dev/null; }
+	if compgen -G "PDOS/*.pdos_atm#*" >/dev/null; then
+		qbox_python -m qbox.io.pdos_sums raw PDOS
+	else
+		qe_pdos_clean_success
+	fi
 }
 
 function qe_pdos_clean_success (){
-	[ -d PDOS/ATOM_PDOS ] && compgen -G "PDOS/ATOM_PDOS/*.pdos_atm#*" >/dev/null
+	# Fresh projection files in PDOS/ have not been moved into ATOM_PDOS yet.
+	if compgen -G "PDOS/*.pdos_atm#*" >/dev/null; then return 1; fi
+	[ -d PDOS/ATOM_PDOS ] && qbox_python -m qbox.io.pdos_sums raw PDOS/ATOM_PDOS
 }
 
 function qe_pdos_sum_success (){
-	[ -d PDOS/ATOM_PDOS ] && { compgen -G "PDOS/ATOM_PDOS/*_tot.dat" >/dev/null || compgen -G "PDOS/ATOM_PDOS/*_s.dat" >/dev/null || compgen -G "PDOS/ATOM_PDOS/*_p.dat" >/dev/null || compgen -G "PDOS/ATOM_PDOS/*_d.dat" >/dev/null; }
+	[ -d PDOS/ATOM_PDOS ] && qbox_python -m qbox.io.pdos_sums check PDOS/ATOM_PDOS
 }
 
 function qe_pdos_sum_success_in_dir (){
@@ -358,14 +373,20 @@ function qe_pdos_sum_success_in_dir (){
 }
 
 function qe_pdos_plot_success (){
-	local calc_prefix="$1"
-	[ -f "PDOS/ATOM_PDOS/${calc_prefix}_element_dos.png" ] || [ -f "PDOS/ATOM_PDOS/${calc_prefix}_combined_pdos.png" ]
+	local plot_prefix="$1" file image kind
+	for kind in element_dos orbital_dos combined_pdos; do
+		image="PDOS/ATOM_PDOS/${plot_prefix}_${kind}.png"
+		[ -s "$image" ] || return 1
+		for file in scf.out nscf.out PDOS/pdos.out PDOS/ATOM_PDOS/*_tot.dat PDOS/ATOM_PDOS/*_[spdfghi].dat; do
+			[ ! "$file" -nt "$image" ] || return 1
+		done
+	done
 }
 
 function qe_pdos_plot_success_in_dir (){
 	local pdos_dir="$1"
 	local calc_prefix="$2"
-	[ -f "${pdos_dir}/${calc_prefix}_element_dos.png" ] || [ -f "${pdos_dir}/${calc_prefix}_combined_pdos.png" ]
+	[ -s "${pdos_dir}/${calc_prefix}_combined_pdos.png" ]
 }
 
 function qe_clean_pdos_generated_outputs (){

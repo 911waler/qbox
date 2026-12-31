@@ -41,6 +41,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
+from ..io import pdos_sums
 from ..io.qe_energy import read_edges, reference
 
 
@@ -159,14 +160,14 @@ def orbital_key(label: str) -> tuple[str, int, str]:
 
 def read_dos_file(path: Path) -> tuple[np.ndarray, np.ndarray]:
     try:
-        data = np.loadtxt(path, comments="#")
+        data = np.loadtxt(path, comments="#", ndmin=2)
     except ValueError as exc:
         raise ValueError(f"无法读取数据文件：{path}") from exc
 
-    if data.ndim == 1:
-        data = data.reshape(1, -1)
-    if data.shape[1] < 2:
-        raise ValueError(f"文件至少需要两列数据：{path}")
+    if not data.size or data.shape[1] not in (2, 3) or not np.isfinite(data).all():
+        raise ValueError(f"汇总 DOS 数据应为有限的两列或三列数值 {path}")
+    if np.any(np.diff(data[:, 0]) <= 0):
+        raise ValueError(f"汇总 DOS 能量网格必须严格递增 {path}")
 
     # sumpdos.x writes E,PDOS or E,PDOS_up,PDOS_down.
     if data.shape[1] == 3:
@@ -203,7 +204,10 @@ def estimate_dos_edge_energy(
 ) -> tuple[float | None, Path | None]:
     candidates: list[tuple[float, Path]] = []
     total_path = input_dir / "pdos.dat.pdos_tot"
-    source_files = [total_path] if total_path.exists() else [path for _, path in element_files]
+    # collect_files verifies the QE total only when its atomic sources exist.
+    # A directory of exported summaries may still contain an unrelated total.
+    verified_total = total_path.is_file() and any(input_dir.glob("pdos.dat.pdos_atm#*"))
+    source_files = [total_path] if verified_total else [path for _, path in element_files]
 
     for path in source_files:
         try:
@@ -233,18 +237,32 @@ def collect_files(input_dir: Path) -> tuple[list[tuple[str, Path]], list[tuple[s
     element_files: list[tuple[str, Path]] = []
     orbital_files: list[tuple[str, Path]] = []
 
+    current = pdos_sums.groups(input_dir)
+    if current:
+        pdos_sums.verify(input_dir, current)
     for path in input_dir.glob("*.dat"):
         name = path.name
+        if current and name not in current:
+            continue
         if name.endswith("_tot.dat"):
             label = name[: -len("_tot.dat")]
             element_files.append((label, path))
             continue
 
-        match = re.fullmatch(r"([A-Za-z][A-Za-z0-9_]*)_([A-Za-z0-9+-]+)\.dat", name)
+        match = re.fullmatch(r"([A-Za-z][A-Za-z0-9_]*)_([spdfghi])\.dat", name)
         if match:
             label = f"{match.group(1)}_{match.group(2)}"
             orbital_files.append((label, path))
 
+    if not current:
+        # A user can redraw exported summaries without keeping atomic files.
+        grid = None
+        for _, path in element_files + orbital_files:
+            energy, _ = read_dos_file(path)
+            if grid is None:
+                grid = energy
+            elif energy.shape != grid.shape or not np.allclose(energy, grid, atol=1e-8, rtol=0):
+                raise ValueError(f"不同汇总 DOS 文件使用了不同的能量网格 {path}")
     element_files.sort(key=lambda item: natural_key(item[0]))
     orbital_files.sort(key=lambda item: orbital_key(item[0]))
     return element_files, orbital_files
@@ -355,7 +373,10 @@ def main(argv=None) -> None:
     if not input_dir.is_dir():
         raise SystemExit(f"错误：输入目录不存在：{input_dir}")
 
-    element_files, orbital_files = collect_files(input_dir)
+    try:
+        element_files, orbital_files = collect_files(input_dir)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"PDOS 数据核对失败，请重新汇总。{exc}") from exc
     if not element_files and not orbital_files:
         raise SystemExit(
             f"错误：未在 {input_dir} 中找到 sumdos.sh 输出文件：*_tot.dat 或 元素_轨道.dat"

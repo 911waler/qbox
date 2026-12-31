@@ -223,10 +223,176 @@ Si 0 0 0
     def test_soc_sumpdos_groups_j_partners_only(self):
         result = self.shell(r"""
             qe_ensure_runtime_for() { :; }
-            sumpdos.x() { printf '%s\n' "$@"; }
-            touch 'm.pdos_atm#1(Pb)_wfc#1(p_j0.5)' 'm.pdos_atm#1(Pb)_wfc#2(p_j1.5)' 'm.pdos_atm#1(Pb)_wfc#3(s_j0.5)'
+            sumpdos.x() { awk '{a += $2} END {print 0,a}' "$@"; }
+            echo '0 1' >'m.pdos_atm#1(Pb)_wfc#1(p_j0.5)'
+            echo '0 2' >'m.pdos_atm#1(Pb)_wfc#2(p_j1.5)'
+            echo '0 4' >'m.pdos_atm#1(Pb)_wfc#3(s_j0.5)'
             qe_builtin_sumdos
         """)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len((self.root / "Pb_p.dat").read_text().splitlines()), 2)
-        self.assertEqual(len((self.root / "Pb_tot.dat").read_text().splitlines()), 3)
+        self.assertEqual((self.root / "Pb_p.dat").read_text().strip(), "0 3")
+        self.assertEqual((self.root / "Pb_s.dat").read_text().strip(), "0 4")
+        self.assertEqual((self.root / "Pb_tot.dat").read_text().strip(), "0 7")
+
+    def test_last_qe_job_must_finish(self):
+        for banner in ("PWSCF", "PROJWFC", "BANDS"):
+            (self.root / 'run.out').write_text(f"Program {banner} v.7.6\nJOB DONE.\nProgram {banner} v.7.6\n")
+            with self.subTest(banner=banner):
+                self.assertNotEqual(self.shell("qe_output_success run.out").returncode, 0)
+
+    def test_reuse_rejects_unconverged_logs_with_mixed_case(self):
+        for warning in ("error in routine", "Convergence not achieved", "Eigenvalues NOT converged"):
+            (self.root / 'run.out').write_text(warning + "\nJOB DONE.\n")
+            with self.subTest(warning=warning):
+                self.assertNotEqual(self.shell("qe_output_success run.out").returncode, 0)
+
+    def test_batch_must_redraw_after_resummation(self):
+        folder = self.root/'PDOS/ATOM_PDOS'
+        folder.mkdir(parents=True)
+        for tag in ("element_dos", "orbital_dos", "combined_pdos"):
+            image = folder/f"mat_fermi_{tag}.png"
+            image.write_bytes(b"png")
+        call = "qe_pdos_plot_success mat_fermi"
+        self.assertEqual(self.shell(call).returncode, 0)
+        for source in (folder/'Si_tot.dat', self.root/'nscf.out'):
+            source.write_text("new")
+            os.utime(source, (image.stat().st_mtime+2,)*2)
+            with self.subTest(source=source):
+                self.assertNotEqual(self.shell(call).returncode, 0)
+            source.unlink()
+        image.write_bytes(b"")
+        self.assertNotEqual(self.shell(call).returncode, 0)
+
+    def test_pending_projectors_take_precedence_over_old_cleaned_files(self):
+        folder = self.root/'PDOS/ATOM_PDOS'
+        folder.mkdir(parents=True)
+        filename = 'a.pdos_atm#1(Si)_wfc#1(s)'
+        (folder/filename).write_text('0 1\n')
+        (folder.parent/filename).write_text('0 2\n')
+        self.assertNotEqual(self.shell("qe_pdos_clean_success").returncode, 0)
+
+    def test_spin_channels_checked_before_summing_for_plot(self):
+        from qbox.postprocess.pdos_plot import collect_files
+        raw = self.root/'a.pdos_atm#1(Si)_wfc#1(s)'
+        raw.write_text('# E (eV) ldosup(E) ldosdw(E) pdosup(E) pdosdw(E)\n0 3 2 3 2\n1 4 1 4 1\n')
+        for tag in ('s','tot'):
+            (self.root/f'Si_{tag}.dat').write_text('0 3 2\n1 4 1\n')
+        collect_files(self.root)
+        (self.root/'Si_s.dat').write_text('0 2 3\n1 1 4\n')
+        with self.assertRaises(ValueError):
+            collect_files(self.root)
+
+    def test_sum_rejects_mixed_raw_sources_without_losing_old_data(self):
+        first = self.root/'a.pdos_atm#1(Si)_wfc#1(s)'
+        first.write_text('0 3\n1 7\n')
+        old = self.root/'Si_tot.dat'
+        for name, text in (("b.pdos_atm#1(Si)_wfc#1(s)", first.read_text()),
+                           ("a.pdos_atm#2(Si)_wfc#1(s)", '0.1 4\n1.1 8\n')):
+            with self.subTest(name=name):
+                additional = self.root / name
+                additional.write_text(text)
+                old.write_text('previous\n')
+                result = self.shell(r"""
+                    qe_ensure_runtime_for() { :; }
+                    sumpdos.x() { printf '0 6\n1 14\n'; }
+                    qe_builtin_sumdos
+                """)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(old.read_text(), 'previous\n')
+                additional.unlink()
+
+    def test_failed_sum_keeps_complete_previous_set(self):
+        (self.root/'a.pdos_atm#1(Si)_wfc#1(s)').write_text("0 3\n1 7\n")
+        for suffix in ("s", "tot"):
+            (self.root/f"Si_{suffix}.dat").write_text("previous\n")
+        result = self.shell(r"""
+            qe_ensure_runtime_for() { :; }
+            sumpdos.x() { test ! -f called || return 1; touch called; printf '0 3\n1 7\n'; }
+            qe_builtin_sumdos
+        """)
+        self.assertNotEqual(result.returncode, 0)
+        for suffix in ("s", "tot"):
+            self.assertEqual((self.root/f"Si_{suffix}.dat").read_text(), "previous\n")
+
+    def test_sum_reuse_needs_all_species_orbitals_and_current_data(self):
+        folder = self.root/'PDOS/ATOM_PDOS'
+        folder.mkdir(parents=True)
+        for i, symbol in enumerate(['Si','C'], 1):
+            raw = folder / f'a.pdos_atm#{i}({symbol})_wfc#1(s)'
+            raw.write_text('0 1\n1 2\n')
+            for label in ('tot','s'):
+                (folder/f'{symbol}_{label}.dat').write_text(raw.read_text())
+        self.assertEqual(self.shell("qe_pdos_sum_success").returncode, 0)
+        output = folder/'C_tot.dat'
+        for text in (None, '', '0 10\n1 20\n', '0 1\n2 2\n'):
+            with self.subTest(content=text):
+                if text is None:
+                    output.unlink()
+                else:
+                    output.write_text(text)
+                self.assertNotEqual(self.shell("qe_pdos_sum_success").returncode, 0)
+        output.write_text(raw.read_text())
+        os.utime(raw, (output.stat().st_mtime+2,)*2)
+        self.assertNotEqual(self.shell("qe_pdos_sum_success").returncode, 0)
+
+    def test_redraw_only_includes_current_physical_sums(self):
+        from qbox.postprocess.pdos_plot import collect_files
+        for file in ('a.pdos_atm#1(Si)_wfc#1(s)', 'Si_tot.dat', 'Si_s.dat', 'C_tot.dat',
+                     'C_d.dat', 'other_result.dat'):
+            (self.root/file).write_text('0 1\n1 2\n')
+        elements, orbitals = collect_files(self.root)
+        self.assertEqual([key for key, _ in elements], ['Si'])
+        self.assertEqual([key for key, _ in orbitals], ['Si_s'])
+        (self.root/'Si_s.dat').write_text('0 1\n1 20\n')
+        with self.assertRaises(ValueError):
+            collect_files(self.root)
+
+    def test_projection_total_and_spin_layout_must_match_atomic_sums(self):
+        from qbox.postprocess.pdos_plot import collect_files
+        for name in ("a.pdos_atm#1(Si)_wfc#1(s)", "Si_s.dat", "Si_tot.dat"):
+            (self.root/name).write_text("0 1\n1 2\n")
+        total = self.root/'a.pdos_tot'
+        total.write_text('0 5 1\n1 6 2\n')
+        collect_files(self.root)
+        for invalid in ('0 5 1\n1 6 0\n', '0 5 1\n1.1 6 2\n', '0 5 1\n1 6 nan\n'):
+            with self.subTest(invalid=invalid):
+                total.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    collect_files(self.root)
+        total.unlink()
+        raw = self.root/'a.pdos_atm#2(C)_wfc#1(s)'
+        raw.write_text('# E (eV) ldosup(E) ldosdw(E)\n0 1 2\n1 2 3\n')
+        for tag in ('s', 'tot'):
+            (self.root/f'C_{tag}.dat').write_text('0 1 2\n1 2 3\n')
+        with self.assertRaises(ValueError):
+            collect_files(self.root)
+
+    def test_exported_summaries_ignore_unrelated_total_when_estimating_edges(self):
+        from qbox.postprocess.pdos_plot import collect_files, estimate_dos_edge_energy
+        (self.root/'Si_tot.dat').write_text('-1 2\n0 0\n1 4\n')
+        (self.root/'pdos.dat.pdos_tot').write_text('-3 2 2\n0 0 0\n3 4 4\n')
+        elements, _ = collect_files(self.root)
+        energy, source = estimate_dos_edge_energy(self.root, 0, 1e-4, elements, "cbm")
+        self.assertEqual(energy, 1)
+        self.assertEqual(source.name, "Si_tot.dat")
+
+    def test_pdos_redraw_rejects_incompatible_external_grids(self):
+        from qbox.postprocess.pdos_plot import collect_files
+        (self.root/'Si_tot.dat').write_text('0 1\n1 2\n')
+        for text in ('0 1\n2 2\n', '0 1\n1 nan\n', '0 1\n0 2\n'):
+            (self.root/'C_tot.dat').write_text(text)
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                collect_files(self.root)
+
+    def test_projector_log_detects_missing_orbitals_even_with_all_species(self):
+        proj = self.root/'PDOS'
+        proj.mkdir()
+        raw = proj/'a.pdos_atm#1(Si)_wfc#1(s)'
+        raw.write_text('0 1\n1 2\n')
+        (proj/'pdos.out').write_text("state # 1: atom 1 (Si ), wfc 1 (l=0)\n"
+                                     "state # 2: atom 1 (Si ), wfc 2 (l=1)\nJOB DONE.\n")
+        self.assertNotEqual(self.shell("qe_pdos_output_success mat").returncode, 0)
+        (proj/'a.pdos_atm#1(Si)_wfc#2(p)').write_text(raw.read_text())
+        self.assertEqual(self.shell("qe_pdos_output_success mat").returncode, 0)
+        (proj/'a.pdos_atm#1(Si)_wfc#2(p)').rename(proj/'a.pdos_atm#1(Si)_wfc#2(d)')
+        self.assertNotEqual(self.shell("qe_pdos_output_success mat").returncode, 0)

@@ -252,6 +252,12 @@ Groups default to QE species and angular momentum. Select species, shells, or on
 
 For separated fixed-occupation bands with known filling, the plots use the sampled path midgap and `band_edges.csv` reports weights and fractions of all projected weight. These fractions do not measure spatial charge. Other runs use the SCF Fermi level, highest occupied level or absolute energy. See `summary.json`, `fatband.png`, `fatband.pdf` and optional `pdos.csv`. Keep the run inputs, logs, `tmp/<QE-prefix>.save/atomic_proj.xml` and optional `mesh.xml` for `--plot-only`. Redraws use a fresh `redraw-*` subdirectory when a CSV exists and require no QE runs.
 
+### Checks before reuse and redraw
+
+- Task 41 checks the SCF, bands, mesh and projector inputs, uses the lattice to verify the path and mesh shift, and compares projection logs with XML. Keep each step’s original `.in`, `.out` and projection XML files. Restore matching files before redrawing if logs contain multiple runs or files are missing or inconsistent.
+- For tasks 14 and 21, store one set of atomic projections per directory. Separate different `filpdos` prefixes and regenerate sums after updating atomic files. Keep `PDOS/pdos.out` and `*.pdos_tot` for checks against the projector list and total projected density. Batch jobs refresh plots after data changes.
+- To redraw exported summaries alone, put files such as `Si_tot.dat` and `Si_p.dat` in a separate directory. qbox can check their values and energy grids but cannot verify their provenance. Edge estimates from DOS thresholds depend on broadening and the species included in the export.
+
 ## Wannier90 inputs
 
 The source-tree launcher also reads an optional `.qbox-local.sh` beside `qbox`
