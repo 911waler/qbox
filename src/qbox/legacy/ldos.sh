@@ -11,11 +11,12 @@ function qe_find_ldos_plot_data_in_dir (){
 	calc_prefix="$2"
 	if [ -n "$calc_prefix" ]; then
 		for candidate in "${ldos_dir}/${calc_prefix}.pdos.ldos_boxes.dat" "${ldos_dir}/${calc_prefix}.pdos.ldos_boxes"; do
-			if [ -f "$candidate" ]; then
+			if [ -s "$candidate" ]; then
 				echo "$candidate"
 				return 0
 			fi
 		done
+		return 1
 	fi
 	for candidate in "${ldos_dir}"/*.pdos.ldos_boxes.dat "${ldos_dir}"/*.pdos.ldos_boxes; do
 		if [ -f "$candidate" ]; then
@@ -35,10 +36,10 @@ function redraw_qe_ldos_plot (){
 	plot_scope=`qe_prompt_plot_data_scope "LDOS 图"` || return $?
 	if [ "$plot_scope" == "calcdir" ]; then
 		ldos_dir="LDOS"
-		fermi_from_args="scf.out nscf.out"
+		fermi_from_args="nscf.out scf.out"
 	else
 		ldos_dir="."
-		fermi_from_args="scf.out nscf.out ../scf.out ../nscf.out ../../scf.out ../../nscf.out"
+		fermi_from_args="nscf.out scf.out ../nscf.out ../scf.out ../../nscf.out ../../scf.out"
 	fi
 
 	if [ ! -d "$ldos_dir" ]; then
@@ -51,7 +52,7 @@ function redraw_qe_ldos_plot (){
 	ldos_file=`qe_find_ldos_plot_data_in_dir "$ldos_dir" "$calc_prefix"`
 	if [ -z "$ldos_file" ]; then
 		echo
-		echo " 错误：${ldos_dir} 中未找到 ${calc_prefix}.pdos.ldos_boxes(.dat) 或其他 *.pdos.ldos_boxes 数据文件。"
+		echo " 错误：${ldos_dir} 中未找到 ${calc_prefix}.pdos.ldos_boxes(.dat) 数据文件。"
 		return 1
 	fi
 

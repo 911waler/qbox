@@ -1,10 +1,13 @@
 import argparse
+import math
 import re
 import sys
 from pathlib import Path
 
 import matplotlib as mpl
 import matplotlib.pyplot as plt
+
+from ..io.qe_energy import read_edges, reference
 
 
 BANDS_FILE = Path("bands.dat.gnu")
@@ -155,22 +158,7 @@ def read_high_symmetry_points(band_input, bands_output):
 
 
 def read_fermi_energy(*filenames):
-    for filename in filenames:
-        if not filename.exists():
-            continue
-        with filename.open("r", encoding="utf-8", errors="ignore") as handle:
-            for line in handle:
-                if "the Fermi energy is" in line:
-                    try:
-                        return float(line.split()[-2]), filename
-                    except (ValueError, IndexError):
-                        print(f"警告：解析费米能级失败：{line.strip()}")
-                        break
-                if "highest occupied" in line:
-                    match = re.search(r"([-+]?\d*\.?\d+(?:[Ee][-+]?\d+)?)", line)
-                    if match:
-                        return float(match.group(1)), filename
-    return None, None
+    return reference(filenames)[:2]
 
 
 def read_bands(filename):
@@ -236,32 +224,39 @@ def ask_zero_reference(default="fermi"):
     return choices.get(answer, default)
 
 
+def _path_edges(bands, reference, *, homo=False):
+    """A gapped path has a constant occupied rank even if bands.x swaps rows."""
+    if not bands or reference is None or not math.isfinite(reference):
+        return None, None
+    kpoints = bands[0][0]
+    if not len(kpoints) or any(len(energies) != len(kpoints) or list(k) != list(kpoints)
+                               for k, energies in bands):
+        return None, None
+    rank = None
+    valence, conduction = -math.inf, math.inf
+    for energies in zip(*(values for _, values in bands)):
+        count = 0
+        for value in energies:
+            if not math.isfinite(value) or (not homo and abs(value-reference) < 1e-8):
+                return None, None
+            if value <= reference:
+                count += 1
+                valence = max(valence, value)
+            else:
+                conduction = min(conduction, value)
+        if rank is not None and count != rank:
+            return None, None
+        rank = count
+    return (valence if math.isfinite(valence) else None,
+            conduction if math.isfinite(conduction) else None)
+
+
 def estimate_cbm_energy(bands, fermi_energy):
-    if fermi_energy is None:
-        return None
-    candidates = [
-        value
-        for _, energies in bands
-        for value in energies
-        if value > fermi_energy + 1e-8
-    ]
-    if not candidates:
-        return None
-    return min(candidates)
+    return _path_edges(bands, fermi_energy)[1]
 
 
 def estimate_vbm_energy(bands, fermi_energy):
-    if fermi_energy is None:
-        return None
-    candidates = [
-        value
-        for _, energies in bands
-        for value in energies
-        if value < fermi_energy - 1e-8
-    ]
-    if not candidates:
-        return None
-    return max(candidates)
+    return _path_edges(bands, fermi_energy)[0]
 
 
 def decide_zero_reference(args, fermi_energy):
@@ -318,6 +313,8 @@ def plot_bands(bands, fermi_energy, reference_energy, reference_label, output_pr
 
     if reference_energy is not None and reference_label == "fermi":
         ax.set_ylabel(r"Energy - $E_F$ (eV)")
+    elif reference_energy is not None and reference_label in {"midgap", "HOMO"}:
+        ax.set_ylabel(f"Energy - {reference_label} (eV)")
     elif reference_energy is not None and reference_label == "cbm":
         ax.set_ylabel("Energy - CBM (eV)")
     elif reference_energy is not None and reference_label == "vbm":
@@ -348,6 +345,7 @@ def parse_args(argv=None):
     parser.add_argument("--band-input", default=None, help="pw.x bands input file containing K_POINTS crystal_b labels.")
     parser.add_argument("--bands-output", default=None, help="bands.x output file containing high-symmetry x coordinates.")
     parser.add_argument("--zero-reference", choices=("fermi", "cbm", "vbm", "none"), default=None, help="Energy zero reference.")
+    parser.add_argument("--calc-prefix", help="Only use reference logs matching this QE prefix.")
     parser.add_argument("--zero-fermi", action="store_true", help="Shift Fermi level to 0 eV.")
     parser.add_argument("--no-zero-fermi", action="store_true", help="Keep absolute energy scale.")
     return parser.parse_args(argv)
@@ -359,18 +357,27 @@ def main(argv=None):
     if args.zero_fermi and args.no_zero_fermi:
         raise SystemExit("错误：--zero-fermi 和 --no-zero-fermi 不能同时使用。")
 
-    fermi_energy, fermi_file = read_fermi_energy(NSCF_FILE, SCF_FILE, PARENT_NSCF_FILE, PARENT_SCF_FILE)
+    from ..io.wannier_inputs import parse_namelists
+    band_input = Path(args.band_input) if args.band_input else find_band_input_file()
+    prefix = args.calc_prefix
+    if band_input and band_input.is_file():
+        control = parse_namelists(band_input.read_text(errors="replace")).get("control", {})
+        if prefix and control.get("prefix", prefix) != prefix:
+            raise SystemExit("能带输入的 prefix 与指定计算不一致。")
+        prefix = control.get("prefix", prefix)
+    fermi_energy, fermi_file, kind = reference(
+        (NSCF_FILE, SCF_FILE, PARENT_NSCF_FILE, PARENT_SCF_FILE), prefix)
     if fermi_energy is None:
         print("警告：未在 nscf.out、scf.out 或上一级目录中找到费米能级。")
     else:
-        print(f"成功读取费米能级：{fermi_energy:.6f} eV，来源：{fermi_file}")
+        print(f"读取能量参考 {kind}：{fermi_energy:.6f} eV，来源：{fermi_file}")
 
     bands = read_bands(Path(args.input))
     zero_reference = decide_zero_reference(args, fermi_energy)
     if zero_reference is None:
         return
     labels, xcoords, label_file, xcoord_file = read_high_symmetry_points(
-        Path(args.band_input) if args.band_input else None,
+        band_input,
         Path(args.bands_output) if args.bands_output else None,
     )
     if labels and xcoords:
@@ -384,22 +391,27 @@ def main(argv=None):
     reference_label = None
     if zero_reference == "fermi" and fermi_energy is not None:
         reference_energy = fermi_energy
-        reference_label = "fermi"
-    elif zero_reference == "cbm" and fermi_energy is not None:
-        reference_energy = estimate_cbm_energy(bands, fermi_energy)
-        reference_label = "cbm" if reference_energy is not None else None
+        reference_label = kind
+    elif zero_reference in {"cbm", "vbm"} and fermi_energy is not None:
+        # A path can miss a partially occupied pocket on the uniform mesh.
+        try:
+            read_edges([fermi_file], prefix=prefix)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+        valence, conduction = _path_edges(bands, fermi_energy, homo=(kind == "HOMO"))
+        if zero_reference == "vbm" and kind == "HOMO":
+            valence = fermi_energy
+        reference_energy = conduction if zero_reference == "cbm" else valence
         if reference_energy is None:
-            print("警告：未能从能带数据估计 CBM，将保留绝对能量坐标。")
-    elif zero_reference == "vbm" and fermi_energy is not None:
-        reference_energy = estimate_vbm_energy(bands, fermi_energy)
-        reference_label = "vbm" if reference_energy is not None else None
-        if reference_energy is None:
-            print("警告：未能从能带数据估计 VBM，将保留绝对能量坐标。")
+            raise SystemExit("能带路径触及或穿过参考能量，或缺少目标带边。请选择费米能归零或保留绝对能量。")
+        reference_label = zero_reference
 
     plot_bands(bands, fermi_energy, reference_energy, reference_label, args.output, (labels, xcoords))
 
     if reference_label == "fermi":
         print("已将 Fermi level 归零为 0 eV。")
+    elif reference_label in {"midgap", "HOMO"}:
+        print(f"已用 {reference_label} 归零，QE 未提供独立的费米能级。")
     elif reference_label == "cbm":
         print(f"已将 CBM 归零为 0 eV。CBM = {reference_energy:.6f} eV。")
     elif reference_label == "vbm":

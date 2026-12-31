@@ -322,9 +322,8 @@ function qe_band_pw_output_success (){
 		band_input="BAND/${calc_prefix}.band.in"
 	fi
 	[ ! scf.out -nt BAND/band.out ] && [ ! "$band_input" -nt BAND/band.out ] || return 1
-	if [ -n "$band_input" ]; then
-		qe_pdos_input_matches_prefix "$band_input" "$calc_prefix" || return 1
-	fi
+	[ -n "$band_input" ] && qe_pdos_input_matches_prefix "$band_input" "$calc_prefix" || return 1
+	qbox_python -m qbox.io.execution saved "$band_input" BAND/band.out "$calc_prefix"
 }
 
 function qe_bandsx_output_success (){

@@ -424,7 +424,7 @@ function qbox_build_nscf_input (){
             nscf_nelec="$(qe_estimate_nelec_from_pwin_file "$staged_input" 2>/dev/null)"
         fi
         if printf '%s\n' "$nscf_nelec" | awk 'NF==1 && $1 ~ /^[-+]?[0-9]*\.?[0-9]+$/ && $1 > 0 {exit 0} {exit 1}'; then
-            nscf_recommended_nbnd="$(qe_recommend_band_nbnd_from_nelec "$nscf_nelec")"
+            nscf_recommended_nbnd="$(qbox_python -m qbox.io.nscf recommend "$staged_input" "$nscf_nelec")"
             qe_set_pw_nbnd_in_file "$staged_input" "$nscf_recommended_nbnd"
             status=$?
             if [ "$status" -eq 0 ]; then

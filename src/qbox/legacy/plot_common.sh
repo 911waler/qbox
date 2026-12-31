@@ -26,6 +26,10 @@ function plot_qe_band (){
 			echo " 错误：未找到执行计算目录中的能带数据文件：$bands_file"
 			return 1
 		fi
+		if [ -f BAND/bands.in ] && ! qbox_python -m qbox.io.execution prefix BAND/bands.in "$calc_prefix"; then
+			echo ' 错误：BAND/bands.in 的 prefix 与所选计算不一致。' >&2
+			return 1
+		fi
 		band_input_path=""
 		if [ -f "BAND/${calc_prefix}.bands.in" ]; then
 			band_input_path="${calc_prefix}.bands.in"
@@ -42,7 +46,7 @@ function plot_qe_band (){
 		output_prefix="${calc_prefix}_band_structure_${zero_reference}"
 		(
 			cd BAND || exit 1
-			qe_embedded_plot_band -i bands.dat.gnu -o "$output_prefix" "${band_input_arg[@]}" "${bands_output_arg[@]}" --zero-reference "$zero_reference"
+			qe_embedded_plot_band --calc-prefix "$calc_prefix" -i bands.dat.gnu -o "$output_prefix" "${band_input_arg[@]}" "${bands_output_arg[@]}" --zero-reference "$zero_reference"
 		)
 		return $?
 	fi

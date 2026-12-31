@@ -208,7 +208,14 @@ done
 printf 'PW input <%s>\n' "$input"
 if [ -n "${QBOX_MOCK_FAIL_INPUT:-}" ] && [ "${input##*/}" = "$QBOX_MOCK_FAIL_INPUT" ]; then exit 17; fi
 case "$PWD/${input##*/}" in
-    */Epsilon/*) mkdir -p tmp/sample.save ;;
+    */Epsilon/*)
+        mkdir -p tmp/sample.save
+        stage=scf
+        [[ "$input" == *.nscf.in ]] && stage=nscf
+        echo "<espresso><prefix>sample</prefix><calculation>$stage</calculation><nks>1</nks></espresso>" >tmp/sample.save/data-file-schema.xml
+        echo charge >tmp/sample.save/charge-density.dat
+        echo wfc >tmp/sample.save/wfc1.dat
+        ;;
     */Polar/*) printf 'POLARIZATION CALCULATION\n P = 0.1 (mod 1.0) C/m^2\n The polarization direction is: (1,0,0)\n' ;;
 esac
 printf 'number of electrons = 8.00\n'
@@ -1108,6 +1115,9 @@ test_completed_ldos_missing_input_preserves_results_and_plotting() {
     cp "$PROJECT_ROOT/tests/mocks/mpirun" "$bin/mpirun"
     chmod +x "$bin/mpirun"
     mkdir -p "$sandbox/LDOS" "$sandbox/tmp/sample.save"
+    echo '<espresso><prefix>sample</prefix><calculation>nscf</calculation><nks>1</nks></espresso>' >"$sandbox/tmp/sample.save/data-file-schema.xml"
+    echo charge >"$sandbox/tmp/sample.save/charge-density.dat"
+    echo wfc >"$sandbox/tmp/sample.save/wfc1.dat"
     write_even_electron_ho_fixture "$sandbox/sample.scf.in"
     cp "$sandbox/sample.scf.in" "$sandbox/sample.nscf.in"
     printf 'JOB DONE.\n' >"$sandbox/scf.out"

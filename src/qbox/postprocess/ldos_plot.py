@@ -1,5 +1,4 @@
 import argparse
-import re
 import sys
 from pathlib import Path
 
@@ -10,68 +9,15 @@ import matplotlib.pyplot as plt
 from matplotlib.colors import LinearSegmentedColormap
 
 
+from ..io.qe_energy import occupation_edges, read_edges, reference as qe_reference
+
+
 def read_fermi(paths):
-    for raw in paths:
-        path = Path(raw)
-        if not path.is_file():
-            continue
-        text = path.read_text(errors="ignore")
-        matches = re.findall(
-            r"the Fermi energy is\s+([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s+ev",
-            text,
-            re.I,
-        )
-        if matches:
-            return float(matches[-1]), path
-    return None, None
-
-
-def read_edges(paths):
-    for raw in paths:
-        path = Path(raw)
-        if not path.is_file():
-            continue
-        text = path.read_text(errors="ignore")
-        matches = re.findall(
-            r"highest occupied,\s*lowest unoccupied level\s*\(ev\):\s*"
-            r"([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s+"
-            r"([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)",
-            text,
-            re.I,
-        )
-        if matches:
-            vbm, cbm = matches[-1]
-            return float(vbm), float(cbm), path
-        parsed = estimate_edges_from_bands(text)
-        if parsed is not None:
-            vbm, cbm = parsed
-            return vbm, cbm, path
-    return None, None, None
+    return qe_reference(paths)[:2]
 
 
 def estimate_edges_from_bands(text):
-    nelec_match = re.search(r"number of electrons\s*=\s*([-+]?\d+(?:\.\d*)?)", text, re.I)
-    if not nelec_match:
-        return None
-    nelec = float(nelec_match.group(1))
-    nocc = int(round(nelec / 2.0))
-    if nocc <= 0:
-        return None
-
-    vbm = None
-    cbm = None
-    for match in re.finditer(r"bands \(ev\):\s*\n((?:\s*[-+0-9.]+(?:\s+[-+0-9.]+)*\s*\n)+)", text, re.I):
-        values = [float(x) for x in re.findall(r"[-+]?\d+\.\d+", match.group(1))]
-        if len(values) <= nocc:
-            continue
-        occ_edge = values[nocc - 1]
-        unocc_edge = values[nocc]
-        vbm = occ_edge if vbm is None else max(vbm, occ_edge)
-        cbm = unocc_edge if cbm is None else min(cbm, unocc_edge)
-
-    if vbm is None or cbm is None:
-        return None
-    return vbm, cbm
+    return occupation_edges(text)
 
 
 def estimate_edge_from_ldos(energy, total, fermi, edge):
@@ -134,23 +80,28 @@ def main(argv=None):
     ldos = np.where(np.isfinite(ldos), ldos, np.nan)
     boxes = np.arange(1, ldos.shape[0] + 1)
 
-    fermi, fermi_path = read_fermi(args.fermi_from)
+    prefix = infile.name.split(".pdos.ldos_boxes")[0] if ".pdos.ldos_boxes" in infile.name else None
+    fermi, fermi_path, kind = qe_reference(args.fermi_from, prefix)
     reference = 0.0
     ref_label = "absolute"
-    vbm, cbm, edge_path = read_edges(args.fermi_from)
     if args.zero_reference == "fermi":
         if fermi is None:
             raise SystemExit("未能读取 Fermi level，无法执行 Fermi 归零。")
         reference = fermi
-        ref_label = f"E_F from {fermi_path.name}"
+        ref_label = f"{kind} from {fermi_path.name}"
     elif args.zero_reference in {"cbm", "vbm"}:
+        try:
+            vbm, cbm, edge_path = read_edges(args.fermi_from, prefix=prefix)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
         target = cbm if args.zero_reference == "cbm" else vbm
         if target is None:
+            edge_path = None
             target = estimate_edge_from_ldos(energy, total, fermi, args.zero_reference)
         if target is None:
             raise SystemExit(f"未能确定 {args.zero_reference.upper()}，无法归零。")
         reference = target
-        ref_label = args.zero_reference.upper() if edge_path is None else f"{args.zero_reference.upper()} from {edge_path.name}"
+        ref_label = f"{args.zero_reference.upper()} from DOS threshold" if edge_path is None else f"{args.zero_reference.upper()} from {edge_path.name}"
 
     shifted_energy = energy - reference
 
@@ -176,7 +127,8 @@ def main(argv=None):
         extend="min",
         antialiased=True,
     )
-    ax.set_xlabel("Energy (eV)" if args.zero_reference == "none" else f"Energy - {args.zero_reference.upper()} (eV)")
+    label = kind if args.zero_reference == "fermi" and kind != "fermi" else args.zero_reference.upper()
+    ax.set_xlabel("Energy (eV)" if args.zero_reference == "none" else f"Energy - {label} (eV)")
     ax.set_ylabel("LDOS box index")
     ax.set_title("QE LDOS")
     fig.colorbar(contour, ax=ax, label="LDOS")

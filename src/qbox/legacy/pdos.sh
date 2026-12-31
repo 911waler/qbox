@@ -18,31 +18,12 @@ function qe_prompt_default (){
 }
 
 function qe_read_fermi_energy_from_outputs (){
-	local file fermi
-	for file in nscf.out scf.out; do
-		if [ ! -f "$file" ]; then
-			continue
-		fi
-			fermi=`awk '
-				/the Fermi energy is/ {val=$(NF-1)}
-				/highest occupied/ {
-					for(i=1;i<=NF;i++){
-						if($i ~ /^[-+]?[0-9]*\.?[0-9]+$/){val=$i; break}
-					}
-				}
-			END{if(val!="") print val}
-		' "$file"`
-		if echo "$fermi" | awk '$1 ~ /^[-+]?[0-9]*\.?[0-9]+$/ {exit 0} {exit 1}'; then
-			echo "$fermi"
-			return 0
-		fi
-	done
-	return 1
+	qbox_python -m qbox.io.qe_energy "${1:-}"
 }
 
 function qe_default_dos_energy_window (){
 	local fermi_energy
-	fermi_energy=`qe_read_fermi_energy_from_outputs`
+	fermi_energy=`qe_read_fermi_energy_from_outputs "${1:-}"`
 	if echo "$fermi_energy" | awk '$1 ~ /^[-+]?[0-9]*\.?[0-9]+$/ {exit 0} {exit 1}'; then
 		awk -v ef="$fermi_energy" 'BEGIN{printf "%.3f %.3f\n", ef-10.0, ef+10.0}'
 	else
@@ -65,15 +46,15 @@ function qe_write_pdos_input (){
 		read -r pdos_type || return 1
 	done
 
-	fermi_energy=`qe_read_fermi_energy_from_outputs`
+	fermi_energy=`qe_read_fermi_energy_from_outputs "$calc_prefix"`
 	if echo "$fermi_energy" | awk '$1 ~ /^[-+]?[0-9]*\.?[0-9]+$/ {exit 0} {exit 1}'; then
 		default_emin=`awk -v ef="$fermi_energy" 'BEGIN{printf "%.3f", ef-10.0}'`
 		default_emax=`awk -v ef="$fermi_energy" 'BEGIN{printf "%.3f", ef+10.0}'`
-		echo " 已读取 Fermi level：${fermi_energy} eV；PDOS 默认能量范围设置为 Fermi level 上下 10 eV。"
+		echo " 已读取能量参考：${fermi_energy} eV；PDOS 默认能量范围设置为参考能量上下 10 eV。"
 	else
 		default_emin="-20"
 		default_emax="20"
-		echo " 警告：未能读取 Fermi level；PDOS 默认能量范围回退为 -20 到 20 eV。"
+		echo " 警告：未能读取能量参考；PDOS 默认能量范围回退为 -20 到 20 eV。"
 	fi
 
 	emin=`qe_prompt_default " 请输入 PDOS 能量下限 Emin，直接回车使用 ${default_emin}。" "$default_emin"` || return $?
@@ -168,7 +149,7 @@ function qe_write_pdos_input_batch (){
 	local pdos_input="$2"
 	local default_emin default_emax emin emax deltae degauss
 
-	read default_emin default_emax <<< `qe_default_dos_energy_window`
+	read default_emin default_emax <<< `qe_default_dos_energy_window "$calc_prefix"`
 	emin="${QE_PDOS_EMIN:-$default_emin}"
 	emax="${QE_PDOS_EMAX:-$default_emax}"
 	deltae="${QE_PDOS_DELTAE:-0.01}"
@@ -305,7 +286,7 @@ function run_qe_pdos_batch_stage (){
 			fi
 			if ! qe_pdos_plot_success "$plot_prefix"; then
 				qe_run_stage stage_status PDOS/ATOM_PDOS /dev/null qe_pdos_plot_success "$plot_prefix" -- \
-					qe_builtin_plot_pdos --output-prefix "$plot_prefix" \
+					qe_builtin_plot_pdos --output-prefix "$plot_prefix" --calc-prefix "$calc_prefix" \
 					--zero-reference "$zero_reference" --fermi-from ../../nscf.out ../../scf.out || return 1
 			fi
 			qe_pdos_clean_success && qe_pdos_sum_success && qe_pdos_plot_success "$plot_prefix"
@@ -415,7 +396,7 @@ function run_qe_pdos_calculation (){
 	fi
 	clean_command="cd PDOS && qe_builtin_clean_pdos"
 	sum_command="cd PDOS/ATOM_PDOS && qe_builtin_sumdos"
-	plot_command="cd PDOS/ATOM_PDOS && qe_builtin_plot_pdos --output-prefix ${plot_prefix} --zero-reference ${pdos_zero_reference} --fermi-from ../../nscf.out ../../scf.out"
+	plot_command="cd PDOS/ATOM_PDOS && qe_builtin_plot_pdos --output-prefix ${plot_prefix} --calc-prefix ${calc_prefix} --zero-reference ${pdos_zero_reference} --fermi-from ../../nscf.out ../../scf.out"
 
 	echo
 	if [ "$recalc_completed" == "no" ] && qe_output_success_for_prefix scf.out "$calc_prefix"; then
@@ -519,7 +500,7 @@ function run_qe_pdos_calculation (){
 	else
 		echo " 绘制 PDOS 图：${plot_command}"
 		qe_run_stage plot_status PDOS/ATOM_PDOS /dev/null qe_pdos_plot_success "$plot_prefix" -- \
-			qe_builtin_plot_pdos --output-prefix "$plot_prefix" --zero-reference "$pdos_zero_reference" --fermi-from ../../nscf.out ../../scf.out
+			qe_builtin_plot_pdos --output-prefix "$plot_prefix" --calc-prefix "$calc_prefix" --zero-reference "$pdos_zero_reference" --fermi-from ../../nscf.out ../../scf.out
 		stage_rc=$?
 		case "$stage_rc" in 0|1) ;; *) return "$stage_rc" ;; esac
 	fi
@@ -591,13 +572,17 @@ function redraw_qe_pdos_plot (){
 	fi
 
 	calc_prefix=`qe_prompt_calc_prefix` || return $?
+	if [ "$plot_scope" == "calcdir" ] && [ -f PDOS/pdos.in ] && ! qe_pdos_input_matches_prefix PDOS/pdos.in "$calc_prefix"; then
+		echo ' 错误：PDOS/pdos.in 的 prefix 与所选计算不一致。' >&2
+		return 1
+	fi
 	pdos_zero_reference=`qe_prompt_energy_reference "态密度图"` || return $?
 	plot_prefix="${calc_prefix}_${pdos_zero_reference}"
-	plot_command="cd ${pdos_dir} && qe_builtin_plot_pdos --output-prefix ${plot_prefix} --zero-reference ${pdos_zero_reference} --fermi-from ${fermi_from_args}"
+	plot_command="cd ${pdos_dir} && qe_builtin_plot_pdos --output-prefix ${plot_prefix} --calc-prefix ${calc_prefix} --zero-reference ${pdos_zero_reference} --fermi-from ${fermi_from_args}"
 
 	echo
 	echo " 绘制 PDOS 图：${plot_command}"
-	if ( cd "$pdos_dir" && qe_builtin_plot_pdos --output-prefix "$plot_prefix" --zero-reference "$pdos_zero_reference" --fermi-from $fermi_from_args ); then
+	if ( cd "$pdos_dir" && qe_builtin_plot_pdos --output-prefix "$plot_prefix" --calc-prefix "$calc_prefix" --zero-reference "$pdos_zero_reference" --fermi-from $fermi_from_args ); then
 		if qe_pdos_plot_success_in_dir "$pdos_dir" "$plot_prefix"; then
 			plot_status="success"
 		else

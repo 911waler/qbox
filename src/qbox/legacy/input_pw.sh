@@ -1147,7 +1147,7 @@ function qe_generate_pw_input_unsafe (){
 			local nscf_nelec nscf_recommended_nbnd
 			nscf_nelec=`qe_estimate_nelec_from_pwin_file "$prefix.nscf.in"`
 			if echo "$nscf_nelec" | awk 'NF==1 && $1 ~ /^[-+]?[0-9]*\.?[0-9]+$/ && $1 > 0 {exit 0} {exit 1}'; then
-				nscf_recommended_nbnd=`qe_recommend_band_nbnd_from_nelec "$nscf_nelec"`
+				nscf_recommended_nbnd=`qbox_python -m qbox.io.nscf recommend "$prefix.nscf.in" "$nscf_nelec"`
 				qe_set_pw_nbnd_in_file "$prefix.nscf.in" "$nscf_recommended_nbnd"
 				echo " 已根据估算价电子数 ${nscf_nelec} 为 nscf 计算设置推荐 nbnd = ${nscf_recommended_nbnd}。"
 			fi

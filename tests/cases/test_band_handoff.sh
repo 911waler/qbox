@@ -61,6 +61,7 @@ EOF_MOCK
         if [ "$reuse" = yes ]; then
             mkdir -p "$scratch/sample.save"
             printf 'SCF data' >"$scratch/sample.save/charge-density.dat"
+            echo '<espresso><prefix>sample</prefix><calculation>scf</calculation></espresso>' >"$scratch/sample.save/data-file-schema.xml"
             printf 'JOB DONE.\n' >scf.out
         fi
         qe_prompt_calc_prefix() { printf 'sample\n'; }

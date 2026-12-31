@@ -1,6 +1,7 @@
 &CONTROL
    calculation     = 'nscf'
  restart_mode = 'from_scratch',
+   verbosity       = 'high'
 /
 &SYSTEM
  ibrav = 0,

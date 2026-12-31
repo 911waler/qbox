@@ -507,7 +507,7 @@ function run_qe_effective_mass_calculation (){
 			else
 				echo
 				echo ' 提取 EM/VBM.dat 和 EM/CBM.dat...'
-				if qe_extract_band_edge_dat "$em_dir" "${em_dir}/band.out" "${em_dir}/${calc_prefix}.bands.in"; then
+				if qe_extract_band_edge_dat "$em_dir" "${em_dir}/band.out" "${em_dir}/${calc_prefix}.bands.in" --require-pair; then
 					extract_status="success"
 				else
 					extract_status="failed"

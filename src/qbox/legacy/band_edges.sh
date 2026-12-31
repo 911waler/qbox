@@ -16,6 +16,14 @@ function qe_extract_band_edge_dat (){
 		return 1
 	fi
 
+	if grep -Eiq 'with spin-orbit|non[- ]?collinear (calculation|magnetism)|SPIN (UP|DOWN)|total magnetization[[:space:]]*=' "$nelec_file"; then
+		echo ' 错误：自旋极化或旋量能带不能按标量电子数提取。请按自旋通道分析或指定带隙内的参考能量。' >&2
+		return 1
+	fi
+	local extract_flags=()
+	if [ "${4:-}" = "--require-pair" ]; then
+		extract_flags=(--require-pair)
+	fi
 	nelec=`awk '
 		/number of electrons[[:space:]]*=/ {
 			for(i=1;i<=NF;i++){
@@ -55,7 +63,7 @@ function qe_extract_band_edge_dat (){
 	fi
 	cbm_index=$((vbm_index + 1))
 
-	available_bands=`qbox_python -m qbox.postprocess.band_edges "$band_dir/bands.dat.gnu" "$vbm_index" "$cbm_index" "$band_dir/VBM.dat" "$band_dir/CBM.dat"`
+	available_bands=`qbox_python -m qbox.postprocess.band_edges "$band_dir/bands.dat.gnu" "$vbm_index" "$cbm_index" "$band_dir/VBM.dat" "$band_dir/CBM.dat" "${extract_flags[@]}"`
 	local py_status=$?
 
 	if [ "$py_status" == "0" ]; then
@@ -63,7 +71,7 @@ function qe_extract_band_edge_dat (){
 		echo " 已提取最低导带：${band_dir}/CBM.dat（band ${cbm_index}）"
 		return 0
 	elif [ "$py_status" == "2" ]; then
-		echo " 已提取最高价带：${band_dir}/VBM.dat（band ${vbm_index}）"
+		[ "${#extract_flags[@]}" -gt 0 ] || echo " 已提取最高价带：${band_dir}/VBM.dat（band ${vbm_index}）"
 		echo " 警告：未能提取 ${band_dir}/CBM.dat。"
 		echo " 当前 bands.dat.gnu 只有 ${available_bands} 条能带；最低导带需要 band ${cbm_index}。"
 		echo " 请在 ${band_dir}/*.bands.in 的 &SYSTEM 中设置 nbnd >= ${cbm_index}，重新运行 pw.x bands 和 bands.x。"
@@ -127,7 +135,7 @@ function qe_extract_band_edges_for_dir (){
 	echo
 	qe_menu_read method '提取 VBM / CBM 的方法' '' '' \
 		'  1) 按电子数确定 band index（非自旋体系；偶数电子取 HOMO/LUMO，奇数电子取 SOMO/LUMO）' \
-		'  2) 输入参考能量：提取参考能量下方第一条完整能带为 VBM，上方第一条完整能带为 CBM' || return $?
+		'  2) 输入带隙内的参考能量，按各 k 点能量顺序提取 VBM 和 CBM' || return $?
 	case "$method" in
 		1)
 			if [ "$band_dir" == "BAND" ]; then

@@ -8,21 +8,9 @@ qbox_python -m qbox.postprocess.optics_plot "$@"
 function qe_find_epsilon_plot_data_in_dir (){
 	local epsilon_dir="$1"
 	local calc_prefix="$2"
-	if [ -n "$calc_prefix" ] && [ -f "${epsilon_dir}/epsr_${calc_prefix}.dat" ] && [ -f "${epsilon_dir}/epsi_${calc_prefix}.dat" ]; then
-		echo "$calc_prefix"
-		return 0
-	fi
-	for candidate in "${epsilon_dir}"/epsr_*.dat; do
-		if [ -f "$candidate" ]; then
-			local suffix="${candidate##*/epsr_}"
-			suffix="${suffix%.dat}"
-			if [ -f "${epsilon_dir}/epsi_${suffix}.dat" ]; then
-				echo "$suffix"
-				return 0
-			fi
-		fi
-	done
-	return 1
+	[ -n "$calc_prefix" ] && [ -s "$epsilon_dir/epsr_$calc_prefix.dat" ] &&
+		[ -s "$epsilon_dir/epsi_$calc_prefix.dat" ] || return 1
+	echo "$calc_prefix"
 }
 
 function qe_epsilon_quantity_description (){
@@ -72,13 +60,10 @@ function plot_qe_epsilon (){
 	found_prefix=`qe_find_epsilon_plot_data_in_dir "$epsilon_dir" "$calc_prefix"`
 	if [ -z "$found_prefix" ]; then
 		echo
-		echo " 错误：${epsilon_dir} 中未找到 epsr_${calc_prefix}.dat / epsi_${calc_prefix}.dat 或其他 epsr/epsi 配对文件。"
+		echo " 错误：${epsilon_dir} 中未找到 epsr_${calc_prefix}.dat / epsi_${calc_prefix}.dat 配对文件。"
 		return 1
 	fi
-	if [ "$found_prefix" != "$calc_prefix" ]; then
-		echo " 未找到指定前缀数据，改用检测到的数据前缀：${found_prefix}"
-		calc_prefix="$found_prefix"
-	fi
+
 
 	echo
 	qe_menu_read choice '请选择要绘制的光学量' 0 1 \
@@ -312,7 +297,7 @@ function qe_epsilon_scf_success (){
 	local input="Epsilon/$calc_prefix.epsilon.scf.in"
 	[ -f "$input" ] && [ ! "$calc_prefix.scf.in" -nt "$input" ] && [ ! "$input" -nt Epsilon/scf.out ] || return 1
 	qe_output_success Epsilon/scf.out || return 1
-	[ -d "Epsilon/tmp/${calc_prefix}.save" ] || return 1
+	qbox_python -m qbox.io.execution saved "$input" Epsilon/scf.out "$calc_prefix"
 }
 
 function qe_epsilon_nscf_success (){
@@ -320,7 +305,7 @@ function qe_epsilon_nscf_success (){
 	local input="Epsilon/$calc_prefix.epsilon.nscf.in"
 	[ -f "$input" ] && [ ! Epsilon/scf.out -nt Epsilon/nscf.out ] && [ ! "$input" -nt Epsilon/nscf.out ] || return 1
 	qe_output_success Epsilon/nscf.out || return 1
-	[ -d "Epsilon/tmp/${calc_prefix}.save" ] || return 1
+	qbox_python -m qbox.io.execution saved "$input" Epsilon/nscf.out "$calc_prefix"
 }
 
 function qe_epsilon_output_success (){

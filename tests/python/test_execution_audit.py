@@ -49,6 +49,8 @@ Si 0 0 0
     def test_success_needs_convergence_and_fresh_data(self):
         result = self.shell("""
             mkdir -p data/mat.save
+            echo charge >data/mat.save/charge-density.dat
+            echo '<espresso><prefix>mat</prefix><calculation>scf</calculation></espresso>' >data/mat.save/data-file-schema.xml
             echo 'JOB DONE.' >scf.out
             qe_output_success_for_prefix scf.out mat || exit 1
             touch -d tomorrow mat.scf.in
@@ -70,6 +72,10 @@ Si 0 0 0
         self.assertTrue(execution.matches_prefix(self.src, "mat"))
         save = self.data / "mat.save"
         save.mkdir(parents=True)
+        (save / "charge-density.dat").write_bytes(b"charge")
+        (save / "wfc1.dat").write_bytes(b"wfc")
+        (save / "data-file-schema.xml").write_text(
+            "<espresso><prefix>mat</prefix><calculation>nscf</calculation><nks>1</nks></espresso>")
         log = self.root / "nscf.out"
         log.write_text("Writing output to data/wrong.save\nJOB DONE.")
         self.assertFalse(execution.saved(self.src, log, "mat"))

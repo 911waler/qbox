@@ -259,29 +259,8 @@ function pwin_nbnd_label (){
 }
 
 function qe_render_pw_nbnd (){
-	local infile="$1"
-	local nbnd="$2"
-	awk -v nbnd="$nbnd" '
-	  BEGIN{in_system=0; nbnd_done=0}
-	  tolower($0) ~ /^[[:space:]]*&system/ {in_system=1; print; next}
-	  in_system && /^[[:space:]]*nbnd[[:space:]]*=/ {
-	    print "   nbnd            = " nbnd
-	    nbnd_done=1
-	    next
-	  }
-	  in_system && /^[[:space:]]*\// {
-	    if (nbnd_done==0) {
-	      print "   nbnd            = " nbnd
-	      nbnd_done=1
-	    }
-	    in_system=0
-	    print
-	    next
-	  }
-	  {print}
-	' "$infile"
+	qbox_python -m qbox.io.nscf nbnd "$1" "$2"
 }
-
 
 function qe_set_pw_nbnd_in_file (){
 	local infile="$1" nbnd_value="$2"

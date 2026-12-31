@@ -230,11 +230,11 @@ function qe_write_dos_input (){
 
 function dosin (){
 local dos_default_emin dos_default_emax dos_fermi_energy
-read dos_default_emin dos_default_emax <<< `qe_default_dos_energy_window`
-dos_fermi_energy=`qe_read_fermi_energy_from_outputs`
+read dos_default_emin dos_default_emax <<< `qe_default_dos_energy_window "${prefix:-}"`
+dos_fermi_energy=`qe_read_fermi_energy_from_outputs "${prefix:-}"`
  
 if echo "$dos_fermi_energy" | awk '$1 ~ /^[-+]?[0-9]*\.?[0-9]+$/ {exit 0} {exit 1}'; then
-	echo " * 已读取 Fermi level：${dos_fermi_energy} eV，默认 DOS 能量范围：${dos_default_emin} 到 ${dos_default_emax} eV。"
+	echo " * 已读取能量参考：${dos_fermi_energy} eV，默认 DOS 能量范围：${dos_default_emin} 到 ${dos_default_emax} eV。"
 else
 	echo " * 未读取到 Fermi level，默认 DOS 能量范围：${dos_default_emin} 到 ${dos_default_emax} eV。"
 fi
@@ -631,7 +631,7 @@ function qe_generate_ldos_input (){
 			"6")
 				echo
 				if [ -n "$fermi_energy" ]; then
-					echo " 已读取 Fermi level：${fermi_energy} eV"
+					echo " 已读取能量参考：${fermi_energy} eV"
 					echo " 当前能量范围：${emin} 到 ${emax} eV"
 					echo " 当前参考输出：${display_reference_path}"
 					if [ "$broadening_warning" == "yes" ]; then
@@ -716,10 +716,10 @@ function qe_render_pdos_input (){
 
 function qe_generate_pdos_input (){
     local pdos_default_emin pdos_default_emax pdos_fermi_energy choice
-    read -r pdos_default_emin pdos_default_emax <<< "$(qe_default_dos_energy_window)"
-    pdos_fermi_energy="$(qe_read_fermi_energy_from_outputs)"
+    read -r pdos_default_emin pdos_default_emax <<< "$(qe_default_dos_energy_window "${prefix:-}")"
+    pdos_fermi_energy="$(qe_read_fermi_energy_from_outputs "${prefix:-}")"
     echo " * 默认 PDOS 能量范围：${pdos_default_emin} 到 ${pdos_default_emax} eV。"
-    [ -z "$pdos_fermi_energy" ] || echo " * 已读取 Fermi level：${pdos_fermi_energy} eV。"
+    [ -z "$pdos_fermi_energy" ] || echo " * 已读取能量参考：${pdos_fermi_energy} eV。"
     qe_numbered_menu choice 'PDOS 体系类型' ' 请输入有效编号 1、2 或 3。' \
         '非金属/有带隙掺杂体系' '金属/费米面穿过能带掺杂体系' 返回 || return $?
     choice="${choice:-3}"

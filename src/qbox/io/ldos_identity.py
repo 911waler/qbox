@@ -14,13 +14,20 @@ def _directory(value, calculation_dir):
     return (path if path.is_absolute() else calculation_dir / path).resolve()
 
 
-def reference_identities(path):
+def reference_identities(path, calculation_dir=None):
     """Read actual .save locations, including QE's indented path-only lines."""
     if not path or not Path(path).is_file():
         return set()
     source = Path(path).resolve()
+    with source.open(errors="replace") as stream:
+        return save_locations(stream, calculation_dir or source.parent)
+
+
+def save_locations(lines, calculation_dir):
     identities = set()
-    for line in source.read_text(errors="replace").splitlines():
+    for line in lines:
+        if ".save" not in line:
+            continue
         match = re.search(
             r"(?:Writing output to|Writing all to output data dir|Reading[^\n]*?from(?:\s+directory:)?)"
             r"\s*['\"]?(.+?\.save)(?=/|\s|['\"]|$)", line, re.I)
@@ -32,7 +39,7 @@ def reference_identities(path):
             continue
         location = match.group(1).strip().strip("'\"")
         save = Path(location)
-        identities.add((save.name[:-5], _directory(str(save.parent), source.parent)))
+        identities.add((save.name[:-5], _directory(str(save.parent), calculation_dir)))
     return identities
 
 

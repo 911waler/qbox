@@ -15,22 +15,22 @@ def load_eps_file(path):
         data = data.reshape(1, -1)
     if data.shape[1] < 4:
         raise SystemExit(f"{path} 至少需要 4 列：energy, x, y, z")
+    if not np.all(np.isfinite(data[:, :4])) or np.any(np.diff(data[:, 0]) <= 0):
+        raise SystemExit(f"{path} 含有非有限值或非递增的能量网格")
     return data[:, 0], data[:, 1:4]
 
 
 def find_pair(directory, prefix):
     directory = Path(directory)
-    if prefix:
-        candidates = [(directory / f"epsr_{prefix}.dat", directory / f"epsi_{prefix}.dat")]
-    else:
-        candidates = []
-    for epsr in sorted(directory.glob("epsr_*.dat")):
-        suffix = epsr.name[len("epsr_"):]
-        candidates.append((epsr, directory / f"epsi_{suffix}"))
-    for epsr, epsi in candidates:
-        if epsr.is_file() and epsi.is_file():
-            return epsr, epsi
-    return None, None
+    pairs = []
+    candidates = [directory / f"epsr_{prefix}.dat"] if prefix else sorted(directory.glob("epsr_*.dat"))
+    for epsr in candidates:
+        epsi = directory / f"epsi_{epsr.name[5:]}"
+        if all(p.is_file() and p.stat().st_size for p in (epsr, epsi)):
+            pairs.append((epsr, epsi))
+    if len(pairs) > 1:
+        raise SystemExit("目录含多组光谱，请用 --prefix 明确指定计算前缀。")
+    return pairs[0] if pairs else (None, None)
 
 
 def sanitize_label(text):

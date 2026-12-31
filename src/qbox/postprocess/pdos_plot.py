@@ -41,12 +41,15 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
+from ..io.qe_energy import read_edges, reference
+
 
 ORBITAL_ORDER = {"s": 0, "p": 1, "d": 2, "f": 3, "g": 4}
 
 
 def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="绘制 sumdos.sh 输出的元素 DOS 和轨道 DOS。")
+    parser.add_argument("--calc-prefix", help="只采用与该 QE 前缀匹配的能量参考。")
     parser.add_argument(
         "--input-dir",
         default=".",
@@ -140,6 +143,8 @@ def parse_args(argv=None) -> argparse.Namespace:
         default=1e-4,
         help="无法从 QE 本征值读取带边时，从 DOS 数据估计带边的最低绝对 DOS 阈值。默认：1e-4。",
     )
+    parser.add_argument("--energy-axis", choices=("absolute", "fermi-shifted"), default="absolute",
+                        help="QE 原始能量默认绝对值。外部数据已减去费米能级时选 fermi-shifted。")
     return parser.parse_args(argv)
 
 
@@ -181,171 +186,12 @@ def read_pdos_for_edge(path: Path) -> tuple[np.ndarray, np.ndarray]:
     raise ValueError(f"无法解析投影总态密度列：{path}")
 
 
-def read_edge_pdos_source(
-    input_dir: Path,
-    element_files: list[tuple[str, Path]],
-) -> tuple[np.ndarray | None, np.ndarray | None, Path | None]:
-    total_path = input_dir / "pdos.dat.pdos_tot"
-    source_files = [total_path] if total_path.exists() else [path for _, path in element_files]
-    for path in source_files:
-        try:
-            energy, dos = read_pdos_for_edge(path)
-        except Exception:
-            continue
-        if energy.size and dos.size:
-            return energy, dos, path
-    return None, None, None
+def read_fermi_energy(paths):
+    return reference(paths)[:2]
 
 
-def read_fermi_energy(paths: list[str] | None) -> tuple[float | None, Path | None]:
-    if not paths:
-        return None, None
-
-    patterns = (
-        re.compile(r"the Fermi energy is\s+([-+]?\d*\.?\d+(?:[Ee][-+]?\d+)?)", re.IGNORECASE),
-        re.compile(r"highest occupied.*?([-+]?\d*\.?\d+(?:[Ee][-+]?\d+)?)\s+ev", re.IGNORECASE),
-    )
-
-    for raw_path in paths:
-        path = Path(raw_path).expanduser()
-        if not path.exists():
-            continue
-        text = path.read_text(encoding="utf-8", errors="ignore")
-        for pattern in patterns:
-            matches = pattern.findall(text)
-            if matches:
-                return float(matches[-1]), path
-
-    return None, None
-
-
-FLOAT_PATTERN = re.compile(r"[-+]?(?:\d*\.\d+|\d+\.?)(?:[Ee][-+]?\d+)?")
-
-
-def parse_floats(text: str) -> list[float]:
-    return [float(value) for value in FLOAT_PATTERN.findall(text)]
-
-
-def read_band_edges(
-    paths: list[str] | None,
-    occupation_threshold: float,
-) -> tuple[float | None, float | None, Path | None]:
-    if not paths:
-        return None, None, None
-
-    explicit_pattern = re.compile(
-        r"highest occupied,\s*lowest unoccupied level\s*\(ev\):\s*"
-        r"([-+]?\d*\.?\d+(?:[Ee][-+]?\d+)?)\s+([-+]?\d*\.?\d+(?:[Ee][-+]?\d+)?)",
-        re.IGNORECASE,
-    )
-
-    for raw_path in paths:
-        path = Path(raw_path).expanduser()
-        if not path.exists():
-            continue
-
-        text = path.read_text(encoding="utf-8", errors="ignore")
-        matches = explicit_pattern.findall(text)
-        if matches:
-            vbm, cbm = matches[-1]
-            return float(vbm), float(cbm), path
-
-        vbm: float | None = None
-        cbm: float | None = None
-        energies: list[float] = []
-        occupations: list[float] = []
-        mode: str | None = None
-
-        for line in text.splitlines():
-            lower = line.lower()
-            if "bands (ev)" in lower:
-                energies = []
-                occupations = []
-                mode = "bands"
-                continue
-            if mode == "bands" and "occupation numbers" in lower:
-                mode = "occupations"
-                continue
-            if mode == "bands":
-                values = parse_floats(line)
-                if values:
-                    energies.extend(values)
-                continue
-            if mode == "occupations":
-                values = parse_floats(line)
-                if values:
-                    occupations.extend(values)
-                if energies and len(occupations) >= len(energies):
-                    for energy, occupation in zip(energies, occupations):
-                        if occupation > occupation_threshold:
-                            vbm = energy if vbm is None else max(vbm, energy)
-                        else:
-                            cbm = energy if cbm is None else min(cbm, energy)
-                    energies = []
-                    occupations = []
-                    mode = None
-
-        if vbm is not None or cbm is not None:
-            return vbm, cbm, path
-
-    return None, None, None
-
-
-def dos_gap_width(energy: np.ndarray, dos: np.ndarray, fermi_coord: float, threshold: float) -> float:
-    if not energy.size or not dos.size:
-        return -1.0
-    if fermi_coord < float(np.nanmin(energy)) or fermi_coord > float(np.nanmax(energy)):
-        return -1.0
-
-    max_dos = float(np.nanmax(dos)) if dos.size else 0.0
-    effective_threshold = max(threshold, max_dos * 1e-3)
-    idx = int(np.argmin(np.abs(energy - fermi_coord)))
-    if dos[idx] > effective_threshold:
-        return 0.0
-
-    left = idx
-    while left > 0 and dos[left - 1] <= effective_threshold:
-        left -= 1
-    right = idx
-    last = len(dos) - 1
-    while right < last and dos[right + 1] <= effective_threshold:
-        right += 1
-    return float(energy[right] - energy[left])
-
-
-def infer_pdos_fermi_coordinate(
-    input_dir: Path,
-    fermi_energy: float,
-    threshold: float,
-    element_files: list[tuple[str, Path]],
-) -> tuple[float, Path | None, str]:
-    energy, dos, source = read_edge_pdos_source(input_dir, element_files)
-    if energy is None or dos is None:
-        return fermi_energy, None, "absolute"
-
-    candidates: list[tuple[float, float, str]] = []
-    for coord, label in ((fermi_energy, "absolute"), (0.0, "fermi_shifted")):
-        width = dos_gap_width(energy, dos, coord, threshold)
-        if width >= 0.0:
-            candidates.append((width, coord, label))
-
-    if not candidates:
-        return fermi_energy, source, "absolute"
-
-    width, coord, label = max(candidates, key=lambda item: item[0])
-    return coord, source, label
-
-
-def convert_absolute_edge_to_pdos_axis(
-    edge_energy: float | None,
-    fermi_energy: float,
-    fermi_coord: float,
-) -> float | None:
-    if edge_energy is None:
-        return None
-    if abs(fermi_coord) < 1e-6 and abs(fermi_energy) > 1e-6:
-        return edge_energy - fermi_energy
-    return edge_energy
+def read_band_edges(paths, occupation_threshold):
+    return read_edges(paths, occupation_threshold)
 
 
 def estimate_dos_edge_energy(
@@ -522,78 +368,43 @@ def main(argv=None) -> None:
     zero_reference = "none" if args.no_shift_fermi else args.zero_reference
     reference_energy = None
     reference_label = None
-    fermi_energy = args.fermi_energy
-    fermi_file = None
-    edge_paths = args.band_edge_from if args.band_edge_from is not None else args.fermi_from
-
-    if zero_reference != "none":
-        if fermi_energy is None:
-            fermi_energy, fermi_file = read_fermi_energy(args.fermi_from)
-        if fermi_energy is None:
-            print("警告：未能读取 Fermi level，将保留原始绝对能量坐标。")
-            zero_reference = "none"
-
+    fermi, source, kind = reference(args.fermi_from, args.calc_prefix)
+    if args.fermi_energy is not None:
+        fermi, source, kind = args.fermi_energy, None, "fermi"
+    shifted = args.energy_axis == "fermi-shifted"
+    coord = 0.0 if shifted else fermi
     if zero_reference == "fermi":
-        reference_energy = fermi_energy
-        reference_label = "$E_F$"
-        if fermi_file is not None:
-            print(f"已读取 Fermi level: {fermi_energy:.6f} eV，来源：{fermi_file}")
+        if coord is None:
+            print("警告：无法读取能量参考，保留绝对能量坐标。")
         else:
-            print(f"使用 Fermi level: {fermi_energy:.6f} eV")
-        print("横坐标已平移为 E - E_F。")
+            reference_energy = coord
+            reference_label = "$E_F$" if shifted or kind == "fermi" else kind
+            print(f"能量参考 {reference_label} = {coord:.6f} eV，来源 {source or '指定的坐标轴或数值'}")
     elif zero_reference in {"cbm", "vbm"}:
-        vbm_energy = args.vbm_energy
-        cbm_energy = args.cbm_energy
-        edge_file = None
-        dos_edge_file = None
-        pdos_fermi_coord, pdos_axis_file, pdos_axis_mode = infer_pdos_fermi_coordinate(
-            input_dir,
-            fermi_energy,
-            args.cbm_threshold,
-            element_files,
-        )
-
-        if (zero_reference == "cbm" and cbm_energy is None) or (zero_reference == "vbm" and vbm_energy is None):
-            parsed_vbm, parsed_cbm, edge_file = read_band_edges(edge_paths, args.occupation_threshold)
-            if vbm_energy is None:
-                vbm_energy = convert_absolute_edge_to_pdos_axis(parsed_vbm, fermi_energy, pdos_fermi_coord)
-            if cbm_energy is None:
-                cbm_energy = convert_absolute_edge_to_pdos_axis(parsed_cbm, fermi_energy, pdos_fermi_coord)
-
-        target_label = "CBM" if zero_reference == "cbm" else "VBM"
-        dos_edge_energy, dos_edge_file = estimate_dos_edge_energy(
-            input_dir,
-            pdos_fermi_coord,
-            args.cbm_threshold,
-            element_files,
-            zero_reference,
-        )
-        target_energy = dos_edge_energy if dos_edge_energy is not None else (cbm_energy if zero_reference == "cbm" else vbm_energy)
-
-        if target_energy is None:
-            print(f"警告：未能读取或估计 {target_label}，将改为 Fermi level 归零。")
-            reference_energy = pdos_fermi_coord
-            reference_label = "$E_F$"
-        else:
-            reference_energy = target_energy
-            reference_label = target_label
-            if fermi_file is not None:
-                print(f"已读取 Fermi level: {fermi_energy:.6f} eV，来源：{fermi_file}")
-            if pdos_axis_file is not None:
-                if pdos_axis_mode == "fermi_shifted":
-                    print(f"检测到 PDOS 横坐标已接近 E - E_F 标尺，PDOS 中 Fermi 坐标按 0.000000 eV 处理，来源：{pdos_axis_file}")
-                else:
-                    print(f"检测到 PDOS 横坐标使用绝对能量标尺，PDOS 中 Fermi 坐标为 {pdos_fermi_coord:.6f} eV，来源：{pdos_axis_file}")
-            if dos_edge_file is not None:
-                print(f"已从 PDOS 曲线估计 {target_label}: {target_energy:.6f} eV，来源：{dos_edge_file}")
-                eigen_edge = cbm_energy if zero_reference == "cbm" else vbm_energy
-                if eigen_edge is not None and abs(eigen_edge - target_energy) > 0.2:
-                    print(f"提示：QE 本征值/占据数给出的 {target_label} 为 {eigen_edge:.6f} eV，和 PDOS 曲线带边相差 {abs(eigen_edge - target_energy):.3f} eV。当前绘图按 PDOS 曲线带边对齐。")
-            elif edge_file is not None:
-                print(f"已从 QE 本征值/占据数读取 {target_label}: {target_energy:.6f} eV，来源：{edge_file}")
-            else:
-                print(f"使用 {target_label}: {target_energy:.6f} eV")
-            print(f"横坐标已平移为 E - {target_label}。")
+        reference_label = zero_reference.upper()
+        reference_energy = args.cbm_energy if zero_reference == "cbm" else args.vbm_energy
+        origin = "手动指定"
+        if reference_energy is None:
+            paths = args.band_edge_from if args.band_edge_from is not None else args.fermi_from
+            try:
+                valence, conduction, edge_file = read_edges(paths, args.occupation_threshold, args.calc_prefix)
+            except ValueError as exc:
+                raise SystemExit(str(exc)) from exc
+            reference_energy = conduction if zero_reference == "cbm" else valence
+            origin = f"QE 能级与占据数 {edge_file}"
+            if shifted and reference_energy is not None:
+                if fermi is None or kind != "fermi":
+                    raise SystemExit("已平移的外部 PDOS 需要原始 --fermi-energy 才能对齐 QE 带边。")
+                reference_energy -= fermi
+        if reference_energy is None and coord is not None:
+            reference_energy, dos_file = estimate_dos_edge_energy(
+                input_dir, coord, args.cbm_threshold, element_files, zero_reference)
+            origin = f"DOS 阈值估计 {dos_file}，受展宽影响"
+        if reference_energy is None:
+            raise SystemExit(f"无法确定 {reference_label}，请提供能带输出或手动指定带边。")
+        print(f"能量参考 {reference_label} = {reference_energy:.6f} eV，来源 {origin}")
+    if reference_energy is not None and not np.isfinite(reference_energy):
+        raise SystemExit("能量参考必须是有限数值。")
 
     plot_dos(
         element_files,

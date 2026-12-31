@@ -214,6 +214,14 @@ Open item **10** in the pw.x input menu or item **2** in the MD menu. Use arrow 
 - Automatic band indexing in task 18 and unfolding in task 19 require a non-spin-polarized scalar model.
 - On the specific `projwfc.x` error `blk2cyc_zredist` with `nb less than the number of proc`, qbox saves the failed log and retries that stage once with `-ndiag 1` and the original MPI process count.
 
+### Checking data before analysis
+
+- When reusing PW results, keep the charge density and `data-file-schema.xml` in the matching `.save` directory. NSCF and path postprocessing also require the wavefunctions of the corresponding run. If you replaced a UPF in place, rerun the calculation. A matching filename cannot establish its contents.
+- Task 30 counts valence electrons by QE species label, subtracts `tot_charge` and accounts for spinors when recommending `nbnd`. It keeps a larger existing count and enables high verbosity for occupation output. Check empty-band convergence separately.
+- For PDOS, an explicit band edge takes priority over QE levels and occupations. DOS threshold estimates depend on broadening. With partial occupations, use the Fermi reference or supply an independently verified edge. QE DOS energies default to the absolute scale. Use `--energy-axis fermi-shifted` with the Python PDOS plotter only for external data already shifted by the Fermi energy.
+- Task 24 orders energies at each k point and checks the gap. If only one edge is present, the previous file for the missing edge is moved to `*.dat.previous.*`. Task 18 requires both edges before fitting.
+- Task 29 counts periodic neighbors including multiplicity. Check the image translations in `neighbor_report.txt`. With multiple centers each neighbor filename starts with `dopant_<species><index>_`. Use the exact QE input if the CIF and projection ordering differ.
+
 ## Projected bands and PDOS (task 41)
 
 Run from the project directory with QE and MPI available. Task 41 asks for **1 without SOC**, **2 with SOC** or **3 both**, then the MPI process count. The first two modes offer optional PDOS. For batch runs, specify `--np` and `--soc off|on|both`. With `--np` alone, the input spin settings are preserved.

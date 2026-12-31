@@ -1,80 +1,53 @@
-"""io.electron count: file-oriented scientific workflow."""
+"""Count electrons using the complete QE species label and net charge."""
+from collections import Counter
+import math
+from pathlib import Path
+import sys
+
+from .phonon_inputs import _parse
+from .upf_valence import read_valence
+
+
+def count_electrons(text):
+    sections, cards = _parse(text)
+    system = sections.get("system", {})
+    pseudo_dir = Path(sections.get("control", {}).get("pseudo_dir", ".")).expanduser()
+    species = {}
+    for line in cards["ATOMIC_SPECIES"][1]:
+        if line.startswith("#"):
+            continue
+        label, _, name = line.split()
+        if label in species:
+            raise ValueError(f"重复物种 {label}")
+        species[label] = name
+    if not species or system.get("ntyp", len(species)) != len(species):
+        raise ValueError("ntyp 与 ATOMIC_SPECIES 不一致")
+    unit, rows = cards["ATOMIC_POSITIONS"]
+    if unit == "crystal_sg":
+        raise ValueError("晶体学不等价位点需要展开后才能估算电子数")
+    counts = Counter()
+    for row in rows:
+        if row.startswith("#"):
+            continue
+        fields = row.split()
+        if len(fields) < 4 or fields[0] not in species:
+            raise ValueError(f"ATOMIC_POSITIONS 中有未知或不完整的物种行 {row}")
+        counts[fields[0]] += 1
+    if not counts or system.get("nat", sum(counts.values())) != sum(counts.values()):
+        raise ValueError("nat 与 ATOMIC_POSITIONS 不一致")
+    total = sum(n * read_valence(pseudo_dir / species[label]) for label, n in counts.items())
+    total -= float(system.get("tot_charge", 0))
+    if not math.isfinite(total) or total <= 0:
+        raise ValueError("电子数必须是有限正数")
+    return total
+
 
 def main(argv=None):
-    """Run the workflow with explicit CLI-style arguments."""
-    import sys
-    _argv = [__file__, *(sys.argv[1:] if argv is None else argv)]
-    from pathlib import Path
-    import re
-    import sys
-
-    path = Path(_argv[1])
-    text = path.read_text(errors="ignore").splitlines()
-    pseudo_dir = Path(".")
-    species = {}
-    counts = {}
-    tot_charge = 0.0
-    in_species = False
-    in_pos = False
-
-    for raw in text:
-        line = raw.strip()
-        low = line.lower()
-        if low.startswith("pseudo_dir") and "=" in line:
-            value = line.split("=", 1)[1].strip().strip(",").strip("'\"")
-            pseudo_dir = Path(value).expanduser()
-        if low.startswith("tot_charge") and "=" in line:
-            value = line.split("=", 1)[1].split("!", 1)[0].strip().strip(",")
-            try:
-                tot_charge = float(value.replace("D", "E").replace("d", "e"))
-            except ValueError:
-                sys.exit(1)
-        if low.startswith("atomic_species"):
-            in_species = True
-            in_pos = False
-            continue
-        if low.startswith("atomic_positions"):
-            in_pos = True
-            in_species = False
-            continue
-        if line.startswith("&") or line == "/" or low.startswith(("cell_parameters", "k_points")):
-            in_species = False
-            if not low.startswith("atomic_positions"):
-                in_pos = False
-        if in_species and line and not line.startswith(("!", "#")):
-            parts = line.split()
-            if len(parts) >= 3:
-                species[parts[0]] = parts[2]
-        elif in_pos and line and not line.startswith(("!", "#")):
-            parts = line.split()
-            if len(parts) >= 4 and re.match(r"^[A-Za-z][A-Za-z]?$", parts[0]):
-                counts[parts[0]] = counts.get(parts[0], 0) + 1
-
-    def z_valence(pp):
-        try:
-            data = pp.read_text(errors="ignore")
-        except Exception:
-            return None
-        m = re.search(r"z_valence\s*=\s*['\"]?\s*([-+]?\d+(?:\.\d*)?(?:[eEdD][-+]?\d+)?)", data, re.I)
-        if not m:
-            m = re.search(r"Z\s+valence[^0-9+\-.]*([-+]?\d+(?:\.\d*)?(?:[eEdD][-+]?\d+)?)", data, re.I)
-        if not m:
-            return None
-        return float(m.group(1).replace("D", "E").replace("d", "e"))
-
-    total = 0.0
-    for symbol, count in counts.items():
-        ppname = species.get(symbol)
-        if not ppname:
-            sys.exit(1)
-        z = z_valence(pseudo_dir / ppname)
-        if z is None or z <= 0:
-            sys.exit(1)
-        total += z * count
-
-    total -= tot_charge
-    if total <= 0:
-        sys.exit(1)
+    path, = sys.argv[1:] if argv is None else argv
+    try:
+        total = count_electrons(Path(path).read_text())
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise SystemExit(f"无法估算电子数：{exc}") from exc
     print(f"{total:.10g}")
 
 

@@ -1,29 +1,20 @@
-"""io.ldos reference: file-oriented scientific workflow."""
+"""Read the LDOS defaults from one consistent PWSCF job."""
+import re
+import sys
+
+from .qe_energy import last_level, usable_logs
+
 
 def main(argv=None):
-    """Run the workflow with explicit CLI-style arguments."""
-    import sys
-    _argv = [__file__, *(sys.argv[1:] if argv is None else argv)]
-    import re
-    import sys
-    from pathlib import Path
-
-    path = Path(_argv[1])
-    text = path.read_text(errors="ignore")
-
+    path, = sys.argv[1:] if argv is None else argv
+    _, text = next(usable_logs([path]), (None, ""))
+    fermi, _ = last_level(text)
+    if fermi:
+        fermi = fermi.replace("D", "E").replace("d", "e")
     prefix = ""
     matches = re.findall(r"[/']([^/'\s]+)\.save", text)
     if matches:
         prefix = matches[-1]
-
-    fermi = ""
-    m = re.search(r"the Fermi energy is\s+([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s+ev", text, re.I)
-    if m:
-        fermi = m.group(1)
-    else:
-        m = re.search(r"highest occupied,\s*lowest unoccupied level\s*\(ev\):\s*([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s+([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)", text, re.I)
-        if m:
-            fermi = f"{(float(m.group(1)) + float(m.group(2))) / 2.0:.8f}"
 
     dimensions = r"FFT dimensions:\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)"
     # projwfc_box uses dfftp (the dense density grid), not dffts.
